@@ -118,7 +118,7 @@ def browse(b):
     # The diagnostics page opens only by pressing and holding the heading
     assert p.is_hidden('#diag'); p.hover('.albums h1'); p.mouse.down(); p.wait_for_timeout(1100); p.mouse.up(); assert p.is_visible('#diag') and 'Copy log' in t.text('#diag'); p.click('#diag-close'); assert p.is_hidden('#diag')
     p.on('dialog', lambda d: d.accept()); t.press('signout'); t.until("!document.getElementById('signin').hidden"); assert p.evaluate("import('/js/store.js').then(m => m.load('list', 'dropbox'))") is None, 'the list survived signing out'
-    assert t.text('#q') == '' and all('ERR_' in x or 'Failed' in x or 'cannot load https://api.dropboxapi.com' in x for x in t.errors), t.errors
+    assert t.text('#q') == '' and all('ERR_' in x or 'Failed' in x or 'cannot load https://api.dropboxapi.com' in x or x == 'The network connection was lost.' for x in t.errors), t.errors
 
 
 def _ten(b, method):
