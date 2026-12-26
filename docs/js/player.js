@@ -1,0 +1,243 @@
+// One persistent <audio> element. Track changes run inside media events, never timers.
+import { log } from './log.js';
+import { NetworkError, SignInError } from './auth.js';
+import { temporaryLink } from './dropbox.js';
+import { saveState } from './stops.js';
+
+const LINK_MAX_AGE = 3.5 * 3600e3; // Dropbox links last about 4 hours
+const MAX_SKIPS = 5;
+
+export class Player {
+  constructor(audio, { onChange, onNotice }) {
+    this.audio = audio; this.onChange = onChange; this.onNotice = onNotice;
+    this.queue = []; this.i = -1; this.method = 'loop';
+    this.want = false; this.phase = 'idle'; this.gen = 0;
+    this.last = 0; this.moving = false; this.retriedAt = null; this.skips = 0;
+    this.links = new Map(); this.pending = new Map(); this.nextTry = 0; this.dead = new Set(); // dead: files Dropbox says it can't open
+   
+    this.finished = 0; this.finishedHidden = 0; this.endedAt = 0; this.beat = 0; this.lastTick = 0;
+    this.still = 0; this.stillPos = -1; this.unlocked = false; this.recovering = false;
+
+    // Tells iOS this is music, where the setting exists.
+    try { if (navigator.audioSession) { navigator.audioSession.type = 'playback'; log('audioSession=playback'); } else log('audioSession not available'); } catch (e) { log(`audioSession failed: ${e.name}`); }
+
+    const on = (t, f) => audio.addEventListener(t, f);
+    on('playing', () => this.#playing());
+    on('pause', () => this.#paused());
+    on('ended', () => { log(`ended event (${this.method})`); if (this.want) this.#advance('ended'); });
+    on('seeking', () => this.#checkWrap('seeking'));
+    on('seeked', () => { this.moving = false; this.#position(); });
+    on('timeupdate', () => this.#tick());
+    on('loadedmetadata', () => this.#metadata());
+    on('error', () => { if (audio.error && this.want) { log(`media error ${audio.error.code} on ${this.#tag()}`); this.#recover('error'); } });
+    on('waiting', () => log(`waiting at ${this.last.toFixed(1)}s`));
+    on('stalled', () => log(`stalled at ${this.last.toFixed(1)}s`));
+    addEventListener('online', () => { log('online'); if (this.want && this.phase === 'network') this.#recover('online'); });
+    addEventListener('offline', () => log('offline'));
+    // Extra help only: nothing depends on this running in the background.
+    setInterval(() => this.#watchdog(), 5000);
+  }
+
+  get track() { return this.queue[this.i] || null; }
+  #tag(n = this.i) { return `#${n + 1} ${this.queue[n]?.ext ?? '?'}`; }
+  #state(phase) {
+    this.phase = phase; this.beat = Date.now();
+    if (this.track) saveState({ title: this.track.title, pos: this.last, want: this.want, phase });
+    this.onChange();
+  }
+
+  setMethod(m) { this.method = m; this.audio.loop = m === 'loop'; log(`method: ${m}`); }
+
+  // ---- things the listener asks for ----
+  playFrom(queue, i) {
+    this.queue = queue; this.finished = this.finishedHidden = 0; this.skips = 0; this.dead.clear();
+    this.#unlock(); this.#go(i, 'tap');
+  }
+  play() {
+    if (!this.track) return;
+    this.#unlock();
+    this.want = true;
+    if (!this.audio.src || this.audio.error || this.phase === 'finished' || this.phase === 'network') { this.#go(this.i, 'play again', this.phase === 'finished' ? 0 : this.last); return; }
+    this.#state('loading'); this.#start();
+  }
+  pause() { this.want = false; this.audio.pause(); log('paused by you'); this.#state('paused'); }
+  next() { if (this.i + 1 < this.queue.length) this.#go(this.i + 1, 'next'); }
+  prev() { if (this.audio.currentTime > 3 || this.i <= 0) this.seek(0); else this.#go(this.i - 1, 'previous'); }
+  seek(t) {
+    if (!Number.isFinite(t) || !this.audio.duration) return;
+    this.moving = true; this.last = Math.min(t, this.audio.duration); this.audio.currentTime = this.last;
+    log(`seek to ${this.last.toFixed(1)}s`);
+  }
+
+  // iOS allows later play() calls once the element has been used inside a tap.
+  #unlock() { if (!this.unlocked) { this.unlocked = true; this.audio.load(); } }
+
+  // ---- links ----
+  #ready(t) { const l = this.links.get(t.id); return l && Date.now() - l.at < LINK_MAX_AGE ? l.url : null; }
+  #link(t, fresh = false) {
+    if (!fresh && this.#ready(t)) return Promise.resolve(this.#ready(t));
+    if (this.pending.has(t.id)) return this.pending.get(t.id);
+    const p = temporaryLink(t.id).then((url) => { this.links.set(t.id, { url, at: Date.now() }); return url; })
+      .finally(() => this.pending.delete(t.id));
+    this.pending.set(t.id, p);
+    return p;
+  }
+  // Two ahead, so that skipping a bad track doesn't need a network call either.
+  #prefetch() {
+    for (const at of [this.i + 1, this.i + 2]) {
+      const n = this.queue[at];
+      if (!n || this.#ready(n) || this.pending.has(n.id) || this.dead.has(n.id) || Date.now() < this.nextTry) continue;
+      this.#link(n).then(() => log(`link ready ${this.#tag(at)}`), (e) => {
+        if (e instanceof NetworkError) this.nextTry = Date.now() + 15e3; else this.dead.add(n.id);
+        log(`link failed ${this.#tag(at)}: ${e.constructor.name}`);
+      });
+    }
+  }
+
+  // ---- changing tracks ----
+  async #go(i, why, pos = 0) {
+    this.want = true; this.i = i; this.last = pos; this.retriedAt = null;
+    const url = this.#ready(this.queue[i]);
+    if (url) { this.#set(url, pos, why); return; }
+    const g = ++this.gen;
+    this.audio.pause(); this.#state('switching'); log(`fetching link ${this.#tag()} (${why})`);
+    try {
+      const u = await this.#link(this.queue[i]);
+      if (g === this.gen) this.#set(u, pos, why);
+    } catch (e) { if (g === this.gen) this.#linkFailed(e); }
+  }
+
+  #set(url, pos, why) {
+    this.gen++; this.last = pos; this.startAt = pos; this.moving = false; this.still = 0;
+    this.audio.loop = this.method === 'loop';
+    this.audio.src = url;
+    this.#state('switching'); log(`start ${this.#tag()} (${why})`);
+    this.#start(); this.#metaInfo();
+  }
+
+  #start() {
+    const g = this.gen;
+    this.audio.play()?.catch((e) => {
+      if (g !== this.gen || e.name === 'AbortError' || this.audio.error) return;
+      log(`play() refused: ${e.name}`);
+      if (e.name === 'NotAllowedError') { this.want = false; this.#state('refused'); this.onNotice('The sound was not allowed to start. Tap Play.'); }
+    });
+  }
+
+  #advance(how) {
+    this.finished++; if (document.hidden) this.finishedHidden++;
+    this.skips = 0; this.endedAt = Date.now();
+    log(`finished ${this.#tag()} by ${how} at ${this.last.toFixed(1)}s; ${this.finished} in a row`);
+    if (this.i + 1 >= this.queue.length) return this.#finish();
+    const url = this.#ready(this.queue[this.i + 1]);
+    // Pausing, unlike ending, is reported to keep the iOS audio session open.
+    if (how !== 'ended') this.audio.pause();
+    if (!url) log('NEXT LINK NOT READY');
+    this.#go(this.i + 1, how);
+  }
+  #finish() { this.want = false; this.audio.pause(); log('end of list'); this.#state('finished'); }
+
+  // In loop mode the element jumps from the end back to 0 instead of ending.
+  #checkWrap(how) {
+    const t = this.audio.currentTime;
+    if (this.method !== 'loop' || !this.want || this.moving) return false;
+    if (this.last > 1 && t < 0.75 && t < this.last - 0.5) { this.#advance(`wrap/${how}`); return true; }
+    return false;
+  }
+
+  // ---- media events ----
+  #tick() {
+    const t = this.audio.currentTime, now = Date.now();
+    if (this.moving || this.#checkWrap('timeupdate')) return;
+    if (this.want && !this.audio.paused && this.lastTick && now - this.lastTick > 15e3) log(`no progress events for ${Math.round((now - this.lastTick) / 1000)}s`);
+    this.lastTick = now;
+    if (this.audio.readyState < 1) return;
+    this.last = t;
+    if (t > 1) this.skips = 0;
+    if (this.retriedAt !== null && t - this.retriedAt > 5) this.retriedAt = null;
+    if (this.want) this.#prefetch();
+    if (now - this.beat > 5000 && this.want && !this.audio.paused) this.#state('playing'); else this.onChange();
+  }
+  #playing() {
+    if (this.audio.paused) return; // a late event after a pause
+    this.want = true; this.lastTick = Date.now();
+    const gap = this.endedAt ? `, gap ${Date.now() - this.endedAt} ms` : ''; this.endedAt = 0;
+    log(`playing ${this.#tag()}${gap}`);
+    this.#handlers(); this.#position(); this.#state('playing'); this.#prefetch();
+  }
+  #paused() {
+    if (!this.want || !this.audio.paused || this.audio.ended || this.audio.error || ['switching', 'network'].includes(this.phase)) return;
+    // Reaching the end also fires "pause" just before "ended".
+    if (this.method === 'plain' && this.audio.duration - this.audio.currentTime < 0.3) return;
+    this.want = false; log(`PAUSED BY SOMETHING ELSE at ${this.last.toFixed(1)}s`); this.#state('interrupted');
+  }
+  #metadata() {
+    const d = this.audio.duration, t = this.track;
+    if (t && Number.isFinite(d)) {
+      const k = Math.round(t.size * 8 / d / 1000);
+      log(`${this.#tag()} length ${Math.round(d)}s, about ${k} kbps${t.ext === 'm4a' && k > 420 ? ' (probably lossless)' : ''}`);
+    }
+    if (this.startAt > 0) { this.moving = true; this.audio.currentTime = this.startAt; }
+    this.#position();
+  }
+
+  // ---- trouble ----
+  async #recover(why) {
+    if (this.recovering || !this.track) return;
+    if (why === 'error' && this.retriedAt !== null) {
+      return this.audio.error?.code === 2 ? this.#network() : this.#skip('it could not be played');
+    }
+    this.recovering = true;
+    const g = ++this.gen, pos = this.last;
+    this.#state('switching'); log(`refreshing link ${this.#tag()} after ${why}`);
+    try {
+      const u = await this.#link(this.track, true);
+      if (g === this.gen) { this.retriedAt = pos; this.#set(u, pos, 'retry'); }
+    } catch (e) { if (g === this.gen) this.#linkFailed(e); } finally { this.recovering = false; }
+  }
+  #linkFailed(e) {
+    log(`link failed: ${e.constructor.name}`);
+    if (e instanceof NetworkError) this.#network();
+    else if (e instanceof SignInError) { this.want = false; this.#state('signin'); this.onNotice(`Dropbox sign-in problem: ${e.message}`); }
+    else this.#skip('Dropbox could not find or open it');
+  }
+  #network() {
+    if (this.phase !== 'network') this.onNotice('Connection lost. Playback will try again when it returns.');
+    this.still = 0; log('waiting for the connection'); this.#state('network');
+  }
+  #skip(reason) {
+    log(`SKIPPED ${this.#tag()}`); this.onNotice(`Skipped “${this.track.title}”: ${reason}.`);
+    if (++this.skips >= MAX_SKIPS) { this.want = false; this.audio.pause(); this.#state('bad'); this.onNotice('Stopped after five tracks in a row could not be played.'); return; }
+    if (this.i + 1 >= this.queue.length) return this.#finish();
+    this.#go(this.i + 1, 'skip');
+  }
+  #watchdog() {
+    if (!this.want) { this.still = 0; return; }
+    const t = this.audio.currentTime;
+    this.still = t === this.stillPos || this.phase === 'network' ? this.still + 1 : 0;
+    this.stillPos = t;
+    if (this.still >= 4) { this.still = 0; log('no movement for 20s'); this.#recover('stall'); }
+  }
+
+  // ---- lock screen ----
+  #metaInfo() {
+    if (!('mediaSession' in navigator)) return;
+    const t = this.track;
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album });
+  }
+  #handlers() {
+    // Set again on every start: iOS is reported to ignore handlers set before sound begins.
+    const ms = navigator.mediaSession; if (!ms) return;
+    const set = (k, f) => { try { ms.setActionHandler(k, f); } catch { /* not supported here */ } };
+    const say = (k, f) => (d) => { log(`lock screen: ${k}`); f(d); };
+    set('play', say('play', () => this.play())); set('pause', say('pause', () => this.pause()));
+    set('nexttrack', say('next', () => this.next())); set('previoustrack', say('previous', () => this.prev()));
+    set('seekto', say('seek', (d) => this.seek(d.seekTime)));
+    set('seekbackward', null); set('seekforward', null);
+  }
+  #position() {
+    const a = this.audio, ms = navigator.mediaSession;
+    if (!ms?.setPositionState || !Number.isFinite(a.duration) || !a.duration) return;
+    try { ms.setPositionState({ duration: a.duration, playbackRate: 1, position: Math.min(a.currentTime, a.duration) }); } catch { /* cosmetic only */ }
+  }
+}

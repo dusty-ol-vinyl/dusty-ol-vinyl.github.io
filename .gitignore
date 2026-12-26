@@ -1,0 +1,17 @@
+.venv/
+.browsers/
+tests/.work*
+__pycache__/
+.DS_Store
+# Never commit real library data, tokens or logs
+*.tsv
+*.csv
+*.log
+*.mp3
+*.m4a
+*.m4p
+*.flac
+*.wav
+*.aiff
+catalog*
+export*.json

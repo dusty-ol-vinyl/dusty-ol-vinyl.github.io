@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src https://api.dropboxapi.com; media-src https://*.dl.dropboxusercontent.com https://dl.dropboxusercontent.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="Dusty Vinyl">
+<meta name="theme-color" content="#14181d">
+<title>J's Dusty Ol' Vinyl</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/180.png">
+<link rel="icon" href="icons/180.png">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header><h1>J's Dusty Ol' Vinyl</h1><span id="ver"></span></header>
+
+<section id="stopped" class="card warn" role="alert" hidden>
+  <h2>Playback stopped</h2>
+  <p id="stopped-text"></p>
+  <button id="stopped-ok" type="button">Dismiss</button>
+</section>
+
+<section id="notices" aria-live="polite"></section>
+
+<section id="signin" class="card" hidden>
+  <h2>Connect Dropbox</h2>
+  <ol>
+    <li><a id="auth-link" class="button" target="_blank" rel="noopener noreferrer">Open Dropbox sign-in</a></li>
+    <li>Approve, then copy the code Dropbox shows.</li>
+    <li>Come back here and paste it.</li>
+  </ol>
+  <label for="code">Code from Dropbox</label>
+  <input id="code" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+  <button id="code-go" type="button">Finish sign-in</button>
+  <p id="signin-msg" role="status"></p>
+</section>
+
+<section id="app" hidden>
+  <fieldset class="card">
+    <legend>Track-change method</legend>
+    <label><input type="radio" name="method" value="loop"> Never reach the end</label>
+    <label><input type="radio" name="method" value="plain"> Plain</label>
+  </fieldset>
+
+  <div class="card">
+    <p id="now">Nothing playing</p>
+    <p id="now-sub" class="dim"></p>
+    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
+    <p class="dim"><span id="t-cur">0:00</span> / <span id="t-dur">0:00</span></p>
+    <div class="row">
+      <button id="prev" type="button">Previous</button>
+      <button id="play" type="button">Play</button>
+      <button id="next" type="button">Next</button>
+    </div>
+    <p id="score" class="dim"></p>
+  </div>
+
+  <div class="row">
+    <button id="mix" type="button">Play a mixed set</button>
+    <button id="refresh" type="button">Refresh list</button>
+  </div>
+  <p id="list-msg" class="dim" role="status"></p>
+  <ol id="list"></ol>
+</section>
+
+<section class="card">
+  <h2>Log</h2>
+  <p class="dim">No song names, codes or links are recorded.</p>
+  <div class="row">
+    <button id="log-copy" type="button">Copy log</button>
+    <button id="log-mark" type="button">Mark this moment</button>
+    <button id="log-clear" type="button">Clear</button>
+  </div>
+  <textarea id="log" readonly rows="10" aria-label="Log"></textarea>
+</section>
+<button id="signout" type="button" hidden>Sign out of Dropbox</button>
+<audio id="audio" preload="auto"></audio>
+</body>
+</html>
