@@ -43,6 +43,18 @@ export function buildTracks(entries) {
     || (a.track ?? 9999) - (b.track ?? 9999) || c.compare(a.title, b.title));
 }
 
+// The best picture in each folder, in the order the listener chose.
+const PICTURES = ['folder', 'cover', 'large_cover'];
+export function buildCovers(entries) {
+  const best = new Map();
+  for (const e of entries) {
+    const m = e['.tag'] === 'file' && /^(folder|cover|large_cover)\.(jpe?g|png)$/i.exec(e.name); if (!m) continue;
+    const dir = e.path_lower.split('/').slice(1, -1).join('/'), rank = PICTURES.indexOf(m[1].toLowerCase());
+    if (!best.has(dir) || rank < best.get(dir).rank) best.set(dir, { id: e.id, size: e.size, rank });
+  }
+  return best;
+}
+
 // Interleaves formats so one run covers all of them, including the smallest and largest files.
 export function mixedSet(tracks, want = 14) {
   const ok = tracks.filter((t) => !t.protected).sort((a, b) => a.size - b.size);

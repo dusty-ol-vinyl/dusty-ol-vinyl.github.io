@@ -21,9 +21,26 @@ def prepare():
                         '-addext', f'subjectAltName=DNS:{SITE},DNS:*.dropboxapi.com,DNS:*.dl.dropboxusercontent.com',
                         '-keyout', WORK / 'k.pem', '-out', WORK / 'c.pem'], check=True, capture_output=True)
     for name, secs, args in [('a.mp3', 3, ['-b:a', '128k']), ('b.m4a', 3, ['-c:a', 'aac']), ('c.m4a', 3, ['-c:a', 'alac']),
-                             ('d.flac', 3, []), ('long.mp3', 40, ['-b:a', '128k'])]:
+                             ('d.flac', 3, []), ('long.mp3', 40, ['-b:a', '128k']), ('noise.m4a', 40, ['-af', 'aeval=random(0)*0.02,aformat=channel_layouts=mono', '-c:a', 'aac', '-b:a', '256k'])]:
         if not (WORK / name).exists():
             subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'sine=frequency=330:duration={secs}', '-af', 'volume=0.002', '-ar', '44100', *args, WORK / name], check=True)
+    # Plain one-color pictures, alone and inside songs, so a test can tell which one was used.
+    for color in ('red', 'blue', 'lime'):
+        if not (WORK / f'{color}.jpg').exists():
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color={color}:s=900x900:d=1', '-frames:v', '1', WORK / f'{color}.jpg'], check=True)
+    for name, src, args in [('p23.mp3', 'a.mp3', ['-id3v2_version', '3']), ('p24.mp3', 'a.mp3', ['-id3v2_version', '4']), ('p.flac', 'd.flac', []),
+                            ('p.m4a', 'b.m4a', []), ('plong.mp3', 'long.mp3', []), ('plong.m4a', 'noise.m4a', [])]:
+        if not (WORK / name).exists():
+            subprocess.run(['ffmpeg', '-v', 'error', '-i', WORK / src, '-i', WORK / 'lime.jpg', '-map', '0:a', '-map', '1:v', '-c', 'copy', *args, '-disposition:v', 'attached_pic',
+                            '-metadata:s:v', 'comment=Cover (front)', '-metadata', 'title=' + 'x' * 300, WORK / name], check=True)
+    sync = lambda n: bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127])
+    pic, back, song = (WORK / 'lime.jpg').read_bytes(), (WORK / 'red.jpg').read_bytes(), (WORK / 'a.mp3').read_bytes()
+    # The oldest tag version, and one with the "unsynchronisation" escape and a back cover listed first.
+    f = lambda kind, p: b'PIC' + (len(p) + 6).to_bytes(3, 'big') + b'\0JPG' + bytes([kind]) + b'\0' + p
+    (WORK / 'p22.mp3').write_bytes(b'ID3\2\0\0' + sync(len(f(3, pic))) + f(3, pic) + song)
+    f = lambda kind, p: b'APIC' + (len(p) + 14).to_bytes(4, 'big') + b'\0\0\0image/jpeg\0' + bytes([kind]) + b'\0' + p
+    body = (f(4, back) + f(3, pic)).replace(b'\xff\0', b'\xff\0\0'); body = re.sub(rb'\xff(?=[\xe0-\xff])', b'\xff\0', body)
+    (WORK / 'punsync.mp3').write_bytes(b'ID3\3\0\x80' + sync(len(body)) + body + song)
 
 
 class Fake:
@@ -43,8 +60,8 @@ class Fake:
                                  'path_display': '/' + '/'.join(p.lower() for p in parts[:-1]) + '/' + parts[-1],
                                  'size': size[0] if size else (WORK / src).stat().st_size if src else 9})
             self.audio[f'id:f{n}'] = src
-        self.refused_hosts, self.calls, self.media = [], [], []
-        self.expire, self.missing, self.token_n, self.valid = set(), set(), 0, None
+        self.refused_hosts, self.calls, self.media, self.reads = [], [], [], []
+        self.expire, self.missing, self.no_thumb, self.token_n, self.valid = set(), set(), set(), 0, None
         self.down, self.scope, self.challenge = False, 'account_info.read files.content.read files.metadata.read', None
         fake = self
 
@@ -71,7 +88,7 @@ class Fake:
         first, _ = self._head(sock.makefile('rb', 0))
         if not first: return
         host = first[1].split(':')[0]
-        ok = host in (SITE, 'api.dropboxapi.com', MEDIA)
+        ok = host in (SITE, 'api.dropboxapi.com', 'content.dropboxapi.com', MEDIA)
         if not ok or first[0] != 'CONNECT':
             self.refused_hosts.append(host); sock.sendall(b'HTTP/1.1 403 No\r\nContent-Length: 0\r\n\r\n'); return
         if self.down and host != SITE: return
@@ -95,7 +112,7 @@ class Fake:
             if path.endswith('config.js'): data = re.sub(rb"APP_KEY = '[^']*'", b"APP_KEY = '" + self.app_key.encode() + b"'", data)
             return 200, {'Content-Type': 'text/javascript' if p.suffix == '.js' else mimetypes.guess_type(p.name)[0] or 'application/json'}, data
         if host == MEDIA: return self._media(path, h)
-        cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,content-type', 'Content-Type': 'application/json'}
+        cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,content-type,dropbox-api-arg,range', 'Content-Type': 'application/json'}
         if method == 'OPTIONS': return 200, cors, b''
         j = lambda o, c=200: (c, cors, json.dumps(o).encode())
         if path == '/oauth2/token':
@@ -108,6 +125,7 @@ class Fake:
             self.calls.append((time.time(), 'token', q['grant_type']))
             return j({'access_token': self.valid, 'expires_in': 14400, 'refresh_token': 'refresh1', 'scope': self.scope})
         if h.get('authorization') != f'Bearer {self.valid}': return j({'error_summary': 'expired_access_token/'}, 401)
+        if host == 'content.dropboxapi.com': return self._content(path, json.loads(h['dropbox-api-arg']), h, cors, j)
         arg = json.loads(body) if body else {}
         self.calls.append((time.time(), path, arg.get('path')))
         if path.startswith('/2/files/list_folder'):
@@ -118,6 +136,19 @@ class Fake:
             if arg['path'] in self.missing: return j({'error_summary': 'path/not_found/'}, 409)
             return j({'link': f'https://{MEDIA}/cd/0/get/{arg["path"][3:]}/{len(self.calls)}/file'})
         return j({'error_summary': 'unknown'}, 404)
+
+    def _content(self, path, arg, h, cors, j):
+        fid = arg.get('path') or arg['resource']['path']
+        if fid in self.missing or not self.audio.get(fid): return j({'error_summary': 'path/not_found/'}, 409)
+        data = (WORK / self.audio[fid]).read_bytes(); cors = {**cors, 'Content-Type': 'application/octet-stream'}
+        if path.endswith('get_thumbnail_v2'):
+            if fid in self.no_thumb: return j({'error_summary': 'unsupported_image/'}, 409)
+            self.reads.append((fid, 'thumbnail', 0))
+            return 200, cors, subprocess.run(['ffmpeg', '-v', 'error', '-i', WORK / self.audio[fid], '-vf', 'scale=640:640:force_original_aspect_ratio=decrease', '-f', 'mjpeg', '-'], check=True, capture_output=True).stdout
+        m = re.match(r'bytes=(\d+)-(\d+)$', h.get('range', ''))
+        if not m: self.reads.append((fid, 'whole', len(data))); return 200, cors, data
+        a, b = int(m[1]), min(int(m[2]), len(data) - 1); self.reads.append((fid, 'part', b - a + 1))
+        return 206, {**cors, 'Content-Range': f'bytes {a}-{b}/{len(data)}'}, data[a:b + 1]
 
     def _media(self, path, h):
         _, _, _, _, fid, serial, _ = path.split('/')

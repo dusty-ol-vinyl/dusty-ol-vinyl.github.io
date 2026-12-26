@@ -2,7 +2,7 @@
 import os, re, sys, time, traceback
 from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import sync_playwright
-from fake import Fake, prepare, SITE
+from fake import Fake, prepare, SITE, WORK
 
 URL = f'https://{SITE}/'
 MIX = [('Ábel Ünnep/Café Été/01 Øresund.mp3', 'a.mp3'), ('Ábel Ünnep/Café Été/2. Naïve.m4a', 'b.m4a'),
@@ -176,6 +176,57 @@ def controls(b):
     p.evaluate("h.seekto({seekTime:38.5})"); t.wait_log('1 in a row'); t.wait_log('playing #2')
     p.evaluate("h.seekto({seekTime:0})"); p.wait_for_timeout(400); assert '2 in a row' not in t.log(), 'a seek to 0 was mistaken for the end'
     p.evaluate("h.nexttrack({})"); t.wait_log('playing #3'); p.evaluate("h.previoustrack({})"); t.wait_log('playing #2', 2)
+
+
+# What the lock screen is given: the song's title and the color at the middle of its picture.
+LOCK = '''async () => { const m = navigator.mediaSession.metadata, src = m?.artwork?.[0]?.src; if (!src) return [m?.title ?? null, null];
+  const i = new Image(); i.src = src; await i.decode(); const c = document.createElement('canvas'); c.width = c.height = 1; const x = c.getContext('2d');
+  x.drawImage(i, i.width / 2 - 1, i.height / 2 - 1, 2, 2, 0, 0, 1, 1); const [r, g, b] = x.getImageData(0, 0, 1, 1).data;
+  return [m.title, r > 200 && g < 60 ? 'red' : g > 200 && r < 60 ? 'lime' : b > 200 && r < 60 ? 'blue' : 'drawn', src.slice(0, 11), Math.max(i.width, i.height), document.getElementById('cover').src === src] }'''
+def art(b):
+    lib = [('A/Both/01 Both.mp3', 'p23.mp3', 'red', 'folder'), ('A/Large/01 Large.mp3', 'a.mp3', 'blue', 'folder'), ('A/Set/CD 2/01 Disc.mp3', 'a.mp3', 'red', 'folder'), ('A/Fallback/01 Fallback.mp3', 'a.mp3', 'red', 'folder'),
+           ('B/V22/01 V22.mp3', 'p22.mp3', 'lime', 'inside'), ('B/V23/01 V23.mp3', 'p23.mp3', 'lime', 'inside'), ('B/V24/01 V24.mp3', 'p24.mp3', 'lime', 'inside'), ('B/Escaped/01 Escaped.mp3', 'punsync.mp3', 'lime', 'inside'),
+           ('B/Flac/01 Flac.flac', 'p.flac', 'lime', 'inside'), ('B/Four/01 Four.m4a', 'plong.m4a', 'lime', 'inside'), ('B/Long/01 Longer.mp3', 'plong.mp3', 'lime', 'inside'),
+           ('C/Naïve <b>Café</b> & a Very Long Album Name That Goes On/01 None.mp3', 'a.mp3', 'drawn', 'made'), ('C/Broken/01 Tone.mp3', 'a.mp3', 'drawn', 'made'),
+           ('Compilations/Mix/01 First.mp3', 'p23.mp3', 'lime', 'inside'), ('Compilations/Mix/02 Second.mp3', 'a.mp3', 'drawn', 'made')]
+    pics = [('A/Both/large_cover.jpg', 'blue.jpg'), ('A/Both/Cover.jpg', 'lime.jpg'), ('A/Both/Folder.JPG', 'red.jpg'), ('A/Large/large_cover.jpg', 'blue.jpg'), ('A/Set/folder.jpg', 'red.jpg'),
+            ('A/Fallback/folder.jpg', 'red.jpg'), ('C/Broken/folder.jpg', None), ('C/Broken/back.jpg', 'red.jpg'), ('A/folder.jpg', 'blue.jpg')]
+    t = T(b, [x[:2] for x in lib] + pics); t.fake.no_thumb.add(f'id:f{len(lib) + 5}'); t.ready(); p = t.page
+    ids = {}
+    for n, (path, _, color, kind) in enumerate(lib):
+        title = path.split(' ', 1)[1].split('/')[-1].rsplit('.', 1)[0].split(' ')[-1]; ids[title] = f'id:f{n}'
+        p.locator('#list button', has_text=title).first.click()
+        end = time.time() + 12
+        while (got := p.evaluate(LOCK))[0] != title or not got[1]:
+            assert time.time() < end, f'{title}: no cover, {got}\n{t.log()[-1500:]}'
+            p.wait_for_timeout(50)
+        assert got[1] == color and got[2] == 'data:image/' and got[3] <= 640 and got[4], f'{title}: expected {color}, got {got}'
+        assert re.findall(r'cover #\d+ \w+: (\w+)', t.log())[-1] == kind, f'{title}: {t.log()[-600:]}'
+    for title in ('Four', 'Longer'):  # only small pieces of a song are read, never the song
+        n = sum(r[2] for r in t.fake.reads if r[0] == ids[title]); size = (WORK / dict((x[0].split(' ')[-1].split('.')[0], x[1]) for x in lib)[title]).stat().st_size
+        print(f'    read {n} of {size} bytes to find the picture in {title}'); assert 0 < n < size / 2
+    assert not [r for r in t.fake.reads if r[1] == 'whole' and r[0] != f'id:f{len(lib) + 5}'], t.fake.reads
+    assert not re.search(r'Both|Large|Naïve|Café|Compilations|id:f|https://\w+\.dropbox', t.log()), 'private text in log'
+    assert not t.fake.refused_hosts and all('409' in e for e in t.errors), (t.fake.refused_hosts, t.errors)
+    # The connection drops while a cover is being looked up: a made one is shown, and the real one next time.
+    t = T(b, [('A/B/01 One.mp3', 'plong.mp3'), ('A/B/folder.jpg', 'red.jpg')]).ready(); p = t.page
+    p.evaluate("() => { const f = window.fetch; window.fetch = (u, o) => String(u).includes('content.') ? Promise.reject(new TypeError('x')) : f(u, o); window.back = () => { window.fetch = f } }")
+    p.locator('#list button').first.click(); t.wait_log('cover #1 mp3: made'); assert p.evaluate(LOCK)[1] == 'drawn'
+    p.evaluate('back()'); p.locator('#list button').first.click(); t.wait_log('cover #1 mp3: folder'); assert p.evaluate(LOCK)[1] == 'red'
+
+
+def locked_art(b):
+    # Covers for the next songs are found while the phone is locked, with nothing drawn on a canvas.
+    t = T(b, [('A/One/01 One.mp3', 'a.mp3'), ('A/Two/01 Two.mp3', 'p23.mp3'), ('A/Three/01 Three.mp3', 'a.mp3'), ('A/Four/01 Four.flac', 'p.flac'), ('A/One/folder.jpg', 'red.jpg')]).ready(); p = t.page
+    p.get_by_text('One', exact=False).nth(0); p.locator('#list button', has_text='Four').first.wait_for()
+    p.locator('#list button').first.click(); t.wait_log('playing #1'); p.wait_for_timeout(700)
+    p.evaluate("() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); HTMLCanvasElement.prototype.getContext = () => { throw new Error('locked') }; window.seen = {}; }")
+    end = time.time() + 40; seen = {}
+    while 'end of list' not in t.log():
+        m = p.evaluate("[navigator.mediaSession.metadata?.title, navigator.mediaSession.metadata?.artwork?.length || 0]"); seen[m[0]] = m[1]
+        assert time.time() < end, t.log(); p.wait_for_timeout(100)
+    assert len(seen) == 4 and all(seen.values()), (seen, t.log()); assert 'drawing failed' not in t.log() and 'cover: inside failed' not in t.log(), t.log()
+    assert t.log().count(', ready') >= 3, 'covers were not ready before their songs\n' + t.log()
 
 
 def big(b):

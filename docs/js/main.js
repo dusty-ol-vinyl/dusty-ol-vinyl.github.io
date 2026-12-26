@@ -2,9 +2,10 @@ import { APP_KEY, VERSION } from './config.js';
 import { log, logText, onLog, clearLog } from './log.js';
 import { signedIn, signInUrl, finishSignIn, signOut } from './auth.js';
 import { listAll } from './dropbox.js';
-import { buildTracks, mixedSet } from './names.js';
+import { buildTracks, buildCovers, mixedSet } from './names.js';
 import { readState, saveState, explain } from './stops.js';
 import { Player } from './player.js';
+import { Art } from './art.js';
 
 const $ = (id) => document.getElementById(id);
 const SHOW = 300; // Stage 2 replaces this plain list with a virtualized one
@@ -32,14 +33,17 @@ function showStop(s, reopened) {
 $('stopped-ok').onclick = () => { $('stopped').hidden = true; };
 
 // ---- player ----
-const player = new Player($('audio'), { onChange: paint, onNotice: notice });
+const art = new Art();
+const player = new Player($('audio'), { onChange: paint, onNotice: notice, art });
 const clock = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00');
-let marked = null;
+let marked = null, shown = '';
 function paint() {
   const t = player.track, a = $('audio');
   const words = { switching: 'Loading…', loading: 'Loading…', network: 'Waiting for the connection…', interrupted: 'Paused by something else', finished: 'End of list' };
   $('now').textContent = t ? t.title : 'Nothing playing';
   $('now-sub').textContent = t ? [t.artist, t.album, t.ext.toUpperCase(), words[player.phase]].filter(Boolean).join(' · ') : '';
+  const pic = player.cover?.url || '';
+  if (pic !== shown) { shown = pic; $('cover').hidden = !pic; if (pic) $('cover').src = pic; }
   $('play').textContent = player.want ? 'Pause' : 'Play';
   $('t-cur').textContent = clock(a.currentTime); $('t-dur').textContent = clock(a.duration);
   if (document.activeElement !== $('seek')) $('seek').value = a.duration ? String(Math.round(a.currentTime / a.duration * 1000)) : '0';
@@ -77,7 +81,8 @@ async function refresh() {
   $('refresh').disabled = true; $('list-msg').textContent = 'Reading the app folder…';
   const t0 = performance.now();
   try {
-    tracks = buildTracks(await listAll((n) => { $('list-msg').textContent = `Reading the app folder… ${n} items`; }));
+    const entries = await listAll((n) => { $('list-msg').textContent = `Reading the app folder… ${n} items`; });
+    tracks = buildTracks(entries); art.setFolders(buildCovers(entries));
     log(`listed ${tracks.length} tracks in ${Math.round(performance.now() - t0)} ms`);
     draw(tracks);
     $('list-msg').textContent = !tracks.length ? 'The app folder is empty. Copy some albums into it, then refresh.'

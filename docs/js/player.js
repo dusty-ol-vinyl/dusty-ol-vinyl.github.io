@@ -8,12 +8,12 @@ const LINK_MAX_AGE = 3.5 * 3600e3; // Dropbox links last about 4 hours
 const MAX_SKIPS = 5;
 
 export class Player {
-  constructor(audio, { onChange, onNotice }) {
-    this.audio = audio; this.onChange = onChange; this.onNotice = onNotice;
+  constructor(audio, { onChange, onNotice, art }) {
+    this.audio = audio; this.art = art; this.onChange = onChange; this.onNotice = onNotice;
     this.queue = []; this.i = -1; this.method = 'loop';
     this.want = false; this.phase = 'idle'; this.gen = 0;
     this.last = 0; this.moving = false; this.retriedAt = null; this.skips = 0;
-    this.links = new Map(); this.pending = new Map(); this.nextTry = 0; this.dead = new Set(); // dead: files Dropbox says it can't open
+    this.links = new Map(); this.pending = new Map(); this.nextTry = 0; this.dead = new Set(); this.pictured = new Set(); // dead: files Dropbox says it can't open
    
     this.finished = 0; this.finishedHidden = 0; this.endedAt = 0; this.beat = 0; this.lastTick = 0;
     this.still = 0; this.stillPos = -1; this.unlocked = false; this.recovering = false;
@@ -50,8 +50,8 @@ export class Player {
 
   // ---- things the listener asks for ----
   playFrom(queue, i) {
-    this.queue = queue; this.finished = this.finishedHidden = 0; this.skips = 0; this.dead.clear();
-    this.#unlock(); this.#go(i, 'tap');
+    this.queue = queue; this.finished = this.finishedHidden = 0; this.skips = 0; this.dead.clear(); this.pictured.clear();
+    this.#unlock(); this.#go(i, 'tap'); this.art.prepare(queue.slice(i));
   }
   play() {
     if (!this.track) return;
@@ -86,6 +86,7 @@ export class Player {
   #prefetch() {
     for (const at of [this.i + 1, this.i + 2]) {
       const n = this.queue[at];
+      if (n && !this.pictured.has(n.id) && Date.now() >= this.nextTry) { this.pictured.add(n.id); this.art.get(n); } // once each; the current track asks again
       if (!n || this.#ready(n) || this.pending.has(n.id) || this.dead.has(n.id) || Date.now() < this.nextTry) continue;
       this.#link(n).then(() => log(`link ready ${this.#tag(at)}`), (e) => {
         if (e instanceof NetworkError) this.nextTry = Date.now() + 15e3; else this.dead.add(n.id);
@@ -221,9 +222,17 @@ export class Player {
 
   // ---- lock screen ----
   #metaInfo() {
+    const t = this.track, tag = this.#tag(), known = this.art.ready(t);
+    this.#show(t, known);
+    if (known) { log(`cover ${tag}: ${known.kind}, ready`); return; }
+    this.art.get(t).then((a) => { log(`cover ${tag}: ${a.kind}`); if (this.track === t) this.#show(t, a); });
+  }
+  #show(t, art) {
+    this.cover = art; this.onChange();
     if (!('mediaSession' in navigator)) return;
-    const t = this.track;
-    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album });
+    const d = { title: t.title, artist: t.artist, album: t.album };
+    if (art?.url) d.artwork = [{ src: art.url, sizes: '640x640', type: art.url.slice(5, art.url.indexOf(';')) }];
+    navigator.mediaSession.metadata = new MediaMetadata(d);
   }
   #handlers() {
     // Set again on every start: iOS is reported to ignore handlers set before sound begins.
