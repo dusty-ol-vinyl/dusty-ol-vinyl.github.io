@@ -1,5 +1,5 @@
 """Usage: run.py <webkit|chromium> <scenario>...   Exit code 1 if anything fails."""
-import os, re, sys, time, traceback
+import json, os, re, sys, time, traceback
 from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import sync_playwright
 from fake import Fake, prepare, SITE, WORK
@@ -268,11 +268,94 @@ def locked_art(b):
     assert t.log().count(', ready') >= 3, 'covers were not ready before their songs\n' + t.log()
 
 
+def covers(b):
+    """Covers show up while browsing, each album is only looked into once, and only small pieces are read."""
+    lib = [('A/Inside/01 One.mp3', 'plong.mp3'), ('A/Later/01 One.mp3', 'a.mp3'), ('A/Later/02 Two.mp3', 'p23.mp3'), ('B/None/01 One.mp3', 'long.mp3'), ('B/Four/01 One.m4a', 'plong.m4a'),
+           ('B/Flac/01 One.flac', 'p.flac'), ('C/Folder/01 One.mp3', 'p23.mp3'), ('C/Folder/folder.jpg', 'red.jpg'), ('C/Bad/01 One.mp3', 'p23.mp3'), ('C/Bad/folder.jpg', 'blue.jpg'), ('C/loose.mp3', 'p23.mp3')]
+    t = T(b, lib); t.fake.no_thumb.add('id:f9'); t.ready(); p = t.page
+    color = """async () => { const out = {}; for (const a of document.querySelectorAll('.albums .al')) { const i = a.querySelector('img'); let c = 'made'; if (i) { await i.decode(); const x = document.createElement('canvas'); x.width = x.height = 1; const g = x.getContext('2d'); g.drawImage(i, 0, 0, 1, 1); const [r, q, l] = g.getImageData(0, 0, 1, 1).data; c = `${r > 128 ? 'red' : q > 128 ? 'lime' : 'blue'} ${i.naturalWidth}`; } out[a.querySelector('b').textContent] = c; } return out; }"""
+    want = {'Inside': 'lime 480', 'Later': 'lime 480', 'None': 'made', 'Four': 'lime 480', 'Flac': 'lime 480', 'Folder': 'red 480', 'Bad': 'lime 480', 'Other songs': 'made'}
+    end = time.time() + 15
+    while (got := p.evaluate(color)) != want: assert time.time() < end, f'{got}\n{t.log()}'; p.wait_for_timeout(100)
+    assert not [r for r in t.fake.reads if r[1] == 'whole'], t.fake.reads
+    none = sum(r[2] for r in t.fake.reads if r[0] == 'id:f3'); print(f'    read {none:,} bytes to learn that a song has no picture'); assert none < 70000
+    p.wait_for_timeout(300); n = len(t.fake.reads); p.reload(); t.until("document.querySelectorAll('.albums .al img').length === 6"); p.wait_for_timeout(500); assert len(t.fake.reads) == n, 'looked again'
+    # A lost connection is not taken for "no cover".
+    t = T(b, lib[:1]); p = t.page
+    p.evaluate("() => { const f = window.fetch; window.fetch = (u, o) => String(u).includes('content.') ? Promise.reject(new TypeError('x')) : f(u, o); window.back = () => { window.fetch = f } }")
+    t.ready(); p.wait_for_timeout(500); assert p.locator('.albums .al .stand').count() == 1; p.evaluate('back()'); t.until("document.querySelector('.albums .al img')")
+
+
+def songs(b):
+    t = T(b, [('The B/One/01 The Apple.mp3', 'a.mp3'), ('C/Two/01 (Zebra).mp3', 'a.mp3'), ('C/Two/02 Élan.mp3', 'a.mp3'), ('D/Three/01 99 Reds.mp3', 'a.mp3'), ('D/Three/02 banana.mp3', 'a.mp3')]).ready(); p = t.page
+    p.click('[data-t=songs]'); assert p.locator('.songs .tt b').all_inner_texts() == ['99 Reds', 'The Apple', 'banana', 'Élan', '(Zebra)']; assert 'The B · One' in t.text('.songs') and t.text('#jump') == '#'
+    p.locator('.songs .tr').nth(1).click(); t.wait_log('playing #2'); p.click('#mini .open'); p.click('#np .up'); assert p.locator('.sheet .tt b').all_inner_texts() == ['banana', 'Élan', '(Zebra)']; p.click('.shut'); p.click('#np .hide')
+    p.click('.songs .pill'); p.click('#mini .open'); p.click('#np .up'); assert p.locator('.sheet .tt b').count() == 4; assert not t.errors, t.errors
+
+
+def playlists(b):
+    lib = [(f'Band {c}/One/{n:02} {c}{n}.mp3', 'a.mp3') for c in 'ABC' for n in range(1, 5)] + [('Café Tacvba/Ré/01 El Baile y el Salón.mp3', 'a.mp3'), ('The Rolling Tones/Hits/03 A Very Long Song Title That Was.mp3', 'a.mp3')]
+    from_dropbox = json.dumps({'favorites': [{'artist': 'Band B', 'album': 'One', 'title': 'B2'}], 'playlists': [{'name': 'Road', 'songs': [{'artist': 'band c', 'title': 'C1 (feat. Someone)'}, {'artist': 'Nobody', 'title': 'Missing <b>One</b>'}, {'artist': 'Cafe Tacvba', 'title': 'El baile y el salon'}, {'artist': 'Rolling Tones', 'title': 'A Very Long Song Title That Was Cut Off Here'}]}, {'name': 'Nope', 'songs': [{'artist': 'x', 'title': 'y'}]}]})
+    genres = json.dumps({'genres': {'band a': ['Rock', 'Folk'], 'band b': ['Rock'], 'band c': ['Rock'], 'cafe tacvba': ['Rock']}})
+    (WORK / 'pl.json').write_text(from_dropbox); (WORK / 'gen.json').write_text(genres)
+    t = T(b, lib + [('Playlists/From my Mac.json', 'pl.json'), ('Playlists/genres.json', 'gen.json')]).ready(); p = t.page; answers = []; p.on('dialog', lambda d: d.accept(answers.pop(0)) if d.type == 'prompt' else d.accept())
+    names = lambda s='.plist': p.locator(f'{s} .tt b').all_inner_texts(); lists = lambda: p.locator('.lists .cap').all_inner_texts()
+    more = lambda song, act: (p.locator('.screen:not([hidden]) .line', has_text=song).locator('.more').last.click(), p.locator('.sheet .act', has_text=act).first.click())
+    # Favorites: from a song's menu and from the playing song
+    p.click('[data-t=artists]'); p.locator('.ar').first.click(); more('A2', 'Add to Favorites'); assert p.locator('.line.fav').count() == 1 and 'A2' in t.text('.line.fav')
+    p.locator('.artist .tr', has_text='A3').click(); t.wait_log('playing #3'); p.click('#mini .open'); assert p.get_attribute('.like', 'aria-pressed') == 'false'; p.click('.like'); assert p.get_attribute('.like', 'aria-pressed') == 'true'; p.click('#np .hide')
+    p.click('[data-t=lists]'); assert lists()[0] == 'Favorites\n2 songs', lists(); assert 'only on this device' in t.text('.lists'); p.locator('.lists .alrow').first.click(); assert names() == ['A3', 'A2']; more('A2', 'Remove from Favorites'); assert names() == ['A3']; p.click('#back')
+    # A playlist made by hand
+    answers += ['Mine <i>']; p.locator('.lists .pill', has_text='New').click(); assert t.text('.plist h1') == 'Mine <i>' and 'Tap ⋯' in t.text('.plist'); p.click('[data-t=artists]'); p.locator('.ar').nth(1).click()
+    for s in ('B1', 'B3', 'B4', 'B1'): more(s, 'Add to a playlist'); p.locator('.sheet .act', has_text='Mine').click()
+    assert 'Already in' in t.text('#notices'); p.click('[data-t=albums]'); p.locator('.albums .al').nth(2).click(); p.click('.album .add'); p.locator('.sheet .act', has_text='Mine').click(); p.click('[data-t=lists]'); assert 'Mine <i>\n7 songs' in lists(), lists()
+    p.locator('.alrow', has_text='Mine').click(); assert names() == ['B1', 'B3', 'B4', 'C1', 'C2', 'C3', 'C4']; more('C2', 'Remove from this playlist'); assert 'C2' not in names()
+    # Putting it in order, by dragging and by keyboard
+    p.click('.plist .add'); p.locator('.act', has_text='Change the order').click(); g = p.locator('.edit', has_text='B1').locator('.grip').bounding_box(); x, y = g['x'] + 20, g['y'] + 20; p.mouse.move(x, y); p.mouse.down(); p.mouse.move(x, y + 70); p.mouse.move(x, y + 140); p.mouse.up(); assert names()[:3] == ['B3', 'B4', 'B1'], names()
+    p.locator('.edit', has_text='C4').locator('.grip').press('ArrowUp'); assert names() == ['B3', 'B4', 'B1', 'C1', 'C4', 'C3'], names(); p.locator('.pill', has_text='Done').click()
+    p.locator('.plist .tr').nth(1).click(); t.until("document.querySelector('#mini .cap b').textContent === 'B4'"); p.click('#mini .open'); p.click('#np .up'); assert p.locator('.sheet .tt b').all_inner_texts() == ['B1', 'C1', 'C4', 'C3']; p.click('.shut'); p.click('#np .hide')
+    answers += ['Renamed']; p.click('.plist .add'); p.locator('.act', has_text='Rename').click(); assert t.text('.plist h1') == 'Renamed'; p.click('#back')
+    # Brought in from Dropbox: names written differently still match, and missing songs are kept but set apart
+    p.locator('.alrow', has_text='From my Mac').click(); p.locator('.choose').wait_for(); got = p.locator('.choose .cap').all_inner_texts(); assert got == ['Favorites\n1 song', 'Road\n3 of 4 songs in your music', 'Nope\n0 of 1 song in your music'], got
+    p.locator('.choose .pill', has_text='Add all 2').click(); p.click('#back'); assert lists()[0] == 'Favorites\n2 songs' and 'Road\n3 songs' in lists(), lists()
+    p.locator('.alrow', has_text='Road').click(); assert names() == ['C1', 'El Baile y el Salón', 'A Very Long Song Title That Was'], names(); p.locator('.pill', has_text='missing').click(); assert names()[1] == 'Missing <b>One</b>' and p.locator('.plist .tt b b').count() == 0; p.click('#back')
+    # Mixes: by genre, from favorites, and like a song
+    p.locator('.lists .pill', has_text='Make a mix').click(); acts = p.locator('.sheet .act').all_inner_texts(); assert acts == ['From everything', 'From my favorites'], acts; p.locator('.act', has_text='favorites').click(); assert t.text('.plist h1') == 'Favorites mix'; n = names(); assert len(n) == len(set(n)) == 8, n
+    more(n[0], 'Make a mix like this'); assert t.text('.plist:not([hidden]) h1') == f'Like {n[0]}'; m = names('.plist:not([hidden])'); assert m[0] == n[0] and len(set(m)) == len(m) == 13, m
+    p.locator('.plist:not([hidden]) .add').click(); p.locator('.act', has_text='Delete').click(); assert t.text('.plist:not([hidden]) h1') == 'Favorites mix'
+    # A copy to a file and back; other kinds of file
+    p.click('[data-t=lists]'); all_lists = lists()
+    p.evaluate("() => { const f = URL.createObjectURL; URL.createObjectURL = (x) => { x.text().then((v) => { window.copied = v; }); return f.call(URL, x); } }")
+    with p.expect_download() as d: p.locator('.keep .pill').click()
+    t.until('Boolean(window.copied)'); copy = p.evaluate('copied')
+    if not os.environ.get('ONE_PROCESS'): assert d.value.path().read_text() == copy  # that mode cancels every download, on any page
+    assert re.match(r'Playlists 20\d\d-\d\d-\d\d\.json', d.value.suggested_filename) and len(json.loads(copy)['playlists']) == 3; assert 'only on this device' not in t.text('.lists')
+    def bring(name, body):
+        p.click('[data-t=lists]'); p.locator('.lists .add').click()
+        with p.expect_file_chooser() as c: p.locator('.act', has_text='Bring in').click()
+        c.value.set_files({'name': name, 'mimeType': 'application/octet-stream', 'buffer': body})
+    for name, body in (('Old.m3u8', '#EXTM3U\n#PLAYLIST:From M3U\n#EXTINF:3,Band A - A1\n/Volumes/x/Band A/One/01 A1.mp3\nfile:///x/Band%20B/One/02%20B2.mp3\n'.encode()), ('Tabs.txt', '\ufeffName\tArtist\tAlbum\rA1\tBand A\tOne\rB2\tBand B\tOne\r'.encode('utf-16-le')), ('Comma.csv', b'"Track Name","Artist Name(s)"\n"A1","Band A, Other"\n"B2","Band B"\n'), ('Plain.txt', b'1. Band A - A1\nBand B \xe2\x80\x93 B2\n')):
+        bring(name, body); p.locator('.choose').wait_for(); assert '2 songs' in t.text('.choose .cap i'), (name, t.text('.choose')); p.locator('.choose .alrow').click(); assert 'Added' in t.text('.choose .cap i')
+    bring('bad.json', b'{oops'); t.until("/damaged/.test(document.getElementById('notices').textContent)"); p.click('[data-t=lists]'); assert {'From M3U\n2 songs', 'Tabs\n2 songs', 'Comma\n2 songs', 'Plain\n2 songs'} <= set(lists()), lists()
+    # They outlive closing the app and signing out, and the copy restores them without doubling anything
+    before = lists(); p.reload(); t.until("document.querySelector('.albums .al')"); p.click('[data-t=lists]'); t.until("document.querySelectorAll('.lists .alrow').length > 3"); assert lists() == before
+    t.press('signout'); t.until("!document.getElementById('signin').hidden"); t.ready(); p.click('[data-t=lists]'); assert lists() == before, lists(); bring('back.json', copy.encode()); p.locator('.pill', has_text='Add all').click(); p.click('#back'); assert lists() == before, lists()
+    assert not re.search(r'Band|Road|Mine|Renamed|Tacvba|A1|Mac', t.log().split('Mozilla')[0] + ''.join(t.log().split('Safari')[-1:])), 'private text in log'
+    p.locator('.alrow', has_text='Renamed').click(); p.click('.plist .add'); p.locator('.act', has_text='Delete').click(); assert 'Renamed' not in t.text('.lists'); assert not [e for e in t.errors if '400' not in e], t.errors
+
+
+def resume(b):
+    """The queue and the place in the song come back after the app is closed."""
+    t = T(b, [(f'Band/Album/{n:02} Song {n}.mp3', 'long.mp3') for n in range(1, 6)]).ready(); p = t.page; t.play(2); t.wait_log('playing #3'); p.evaluate("document.getElementById('audio').currentTime = 20"); p.wait_for_timeout(700); p.click('#mini .pp'); t.wait_log('paused by you')
+    p.reload(); t.until("document.querySelector('#mini .cap b')?.textContent === 'Song 3'"); assert p.evaluate("document.getElementById('audio').paused"); p.click('#mini .open'); assert t.text('#np .a').startswith('0:2'), t.text('#np .a')
+    p.click('#np .up'); assert p.locator('.sheet .tt b').all_inner_texts() == ['Song 4', 'Song 5']; p.click('.shut'); p.click('#np .pp'); t.wait_log('playing #3'); t.until("document.getElementById('audio').currentTime > 20"); assert not t.errors, t.errors
+
+
 def big(b):
     files = [(f'{"ABCDEFGHIJKLMNOPQRSTUVWXYZ"[n // 160 % 26]}rtist {n // 160:03}/Älbum {n // 16:04}/{n % 16 + 1:02} Sóng {n}.mp3', 'a.mp3', 5_000_000 + n) for n in range(16000)]
     t = T(b, files).ready(); p = t.page; print('   ', *re.findall(r'(?:listed|showing) .*', t.log()), sep=' | '); assert 'showing 16000 tracks' in t.log()
     frames = """s => new Promise(done => { const e = document.querySelector(s), t = []; let l = performance.now(), n = 0; const f = () => { const a = performance.now(); t.push(a - l); l = a; e.scrollTop += 70; if (++n < 150) requestAnimationFrame(f); else { t.sort((x, y) => x - y); done([t[75], t[142], document.querySelectorAll('#stage *').length].map(Math.round)); } }; requestAnimationFrame(f); })"""
-    for tab in ('albums', 'artists'):
+    for tab in ('albums', 'artists', 'songs'):
         p.click(f'[data-t={tab}]'); r = p.evaluate(frames, f'.{tab} .sc'); print(f'    scrolling {tab}: usual frame {r[0]} ms, slowest twentieth {r[1]} ms, {r[2]} elements on the page'); assert r[1] < 50 and r[2] < 700, r
     p.click('[data-t=albums]'); p.locator('#jump').evaluate('e => e.click()'); p.locator('.abc button', has_text='T').click(); assert t.text('#jump') == 'T'; p.wait_for_timeout(100); assert 'Trtist' in t.text('.albums')
     y = p.evaluate("document.querySelector('.albums .sc').scrollTop"); p.evaluate("[...document.querySelectorAll('.albums .al')].find(e => e.getBoundingClientRect().top > 100).click()"); p.click('#back'); assert p.evaluate("document.querySelector('.albums .sc').scrollTop") == y, 'lost its place'
@@ -298,6 +381,8 @@ def looks(b):
     p.wait_for_timeout(400); see('1-albums'); t.play(1); t.wait_log('playing #2'); assert t.text('#mini .cap') == 'When the Engine Comes Home\nÅkerman Orchestra', t.text('#mini .cap'); where = lambda: p.evaluate("JSON.stringify(document.querySelector('#mini').getBoundingClientRect())"); spots = {where()}; see('2-album')
     p.click('[data-t=artists]'); spots.add(where()); see('3-artists'); p.locator('.ar').nth(2).click(); spots.add(where()); see('4-artist'); p.click('[data-t=search]'); p.fill('#q', 'or'); p.locator('.search .more').first.wait_for(); spots.add(where()); see('5-search')
     p.click('#mini .open'); see('6-now-playing'); p.click('#np .up'); see('7-up-next'); p.click('.shut'); p.click('#np .hide'); t.play(1, 2); t.wait_log('playing #2', 2); p.click('#mini .open'); see('8-now-playing-cover'); p.click('#np .hide'); p.locator('.album:not([hidden]) .more').first.click(); see('9-more'); p.click('.shut')
+    p.click('[data-t=songs]'); see('12-songs'); p.locator('.songs .more').nth(2).click(); p.locator('.act', has_text='Add to Favorites').click(); p.on('dialog', lambda d: d.accept('Sunday Drive')); p.locator('.songs .more').nth(4).click(); see('13-song-menu'); p.locator('.act', has_text='Add to a playlist').click(); p.locator('.act', has_text='New playlist').click(); p.wait_for_timeout(2800)
+    p.locator('.songs .more').nth(6).click(); p.locator('.act', has_text='Make a mix').click(); see('14-playlist'); p.click('.plist .add'); p.locator('.act', has_text='Change the order').click(); see('15-order'); p.click('[data-t=lists]'); see('16-playlists'); p.locator('.lists .pill', has_text='Make a mix').click(); see('17-mix'); p.click('.shut')
     p.click('[data-t=albums]'); p.click('#jump', force=True) if p.locator('#jump.up').count() else p.locator('#jump').evaluate('e => e.click()'); see('10-jump'); p.click('.shut'); assert len(spots) == 1, spots
     p.set_viewport_size({'width': 1200, 'height': 800}); see('11-mac'); assert p.locator('.albums .shelf').first.locator('.al').count() <= 5
     # For each screenshot Playwright adds an empty <style> in WebKit only, which the site's policy refuses. Other scenarios would catch a refusal of our own.

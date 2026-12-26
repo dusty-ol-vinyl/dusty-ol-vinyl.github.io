@@ -1,13 +1,16 @@
 import { APP_KEY, VERSION } from './config.js';
 import { log, logText, onLog, clearLog } from './log.js';
 import { signedIn, signInUrl, finishSignIn, signOut, SignInError } from './auth.js';
-import { listing } from './dropbox.js';
+import { listing, readWhole } from './dropbox.js';
 import { buildTracks, buildCovers, mixedSet } from './names.js';
 import { buildLibrary } from './library.js';
 import { load, save, wipe } from './store.js';
 import { readState, saveState, explain } from './stops.js';
 import { Player } from './player.js';
 import { Art } from './art.js';
+import { Lists } from './lists.js';
+import { Mixes } from './mixes.js';
+import { decode } from './match.js';
 import { createUI } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -20,8 +23,11 @@ const standalone = navigator.standalone === true || matchMedia('(display-mode: s
 log(`opened ${VERSION}; ${standalone ? 'home-screen app' : 'browser tab'}; ${navigator.userAgent}`);
 
 const art = new Art();
-const player = new Player($('audio'), { onChange: () => { ui.paint(); score(); }, onNotice: (text) => ui.note(text), art });
-const ui = createUI({ player, art, audio: $('audio'), onRefresh: refresh, onDiagnostics: diagnostics });
+const player = new Player($('audio'), { onChange: () => { ui.paint(); score(); }, onNotice: (text) => ui.note(text), onQueue: (q) => save('list', 'queue', q), art });
+const lists = new Lists(), mixes = new Mixes();
+const ui = createUI({ player, art, lists, mixes, audio: $('audio'), fetchFile: readWhole, onRefresh: refresh, onDiagnostics: diagnostics });
+
+lists.onTrouble = (text) => ui.note(text);
 
 // ---- explaining stops ----
 function showStop(s, reopened) {
@@ -32,8 +38,26 @@ function showStop(s, reopened) {
 
 // ---- the music list ----
 function use(list) {
-  const t0 = performance.now(); tracks = buildTracks(list.entries); art.setFolders(buildCovers(list.entries)); kept = list; ui.setLibrary(buildLibrary(tracks));
+  const t0 = performance.now(); tracks = buildTracks(list.entries); art.setFolders(buildCovers(list.entries)); kept = list;
+  const lib = buildLibrary(tracks), files = list.entries.filter((e) => e['.tag'] === 'file' && /^\/playlists\/[^/]+\.(m3u8?|json|csv|tsv|txt)$/.test(e.path_lower));
+  mixes.lib = lib; lists.resolve(tracks); ui.setLibrary(lib, files.filter((f) => f.name.toLowerCase() !== 'genres.json')); genres(files.find((f) => f.name.toLowerCase() === 'genres.json')); pickUp();
   log(`showing ${tracks.length} tracks after ${Math.round(performance.now() - t0)} ms`);
+}
+// An optional list of each artist's genres, fetched again only when it changes.
+async function genres(f) {
+  if (!f) { mixes.setGenres(null); return; }
+  let g = await load('list', 'genres');
+  if (g?.id !== f.id || g.size !== f.size) try { g = { id: f.id, size: f.size, data: JSON.parse(decode(await (await readWhole(f.id)).arrayBuffer())) }; save('list', 'genres', g); } catch (e) { log(`genres not read (${e.name})`); }
+  if (g) mixes.setGenres(g.data);
+}
+// The queue from last time, ready to go on from where it stopped.
+let picked = false;
+async function pickUp() {
+  if (picked || !tracks.length) return; picked = true;
+  const q = await load('list', 'queue'); if (!q?.ids || !before?.id || player.track) return;
+  const by = new Map(tracks.map((t) => [t.id, t])), get = (ids) => ids?.map((id) => by.get(id)).filter(Boolean) ?? null, queue = get(q.ids);
+  const i = queue[before.i]?.id === before.id ? before.i : queue.findIndex((t) => t.id === before.id); if (i < 0) return;
+  player.restore(queue, i, before.phase === 'finished' ? 0 : before.pos || 0, get(q.order)); log('queue from last time is ready');
 }
 async function refresh() {
   if (busy) return; busy = true; $('refresh').disabled = true;
@@ -70,7 +94,7 @@ $('log-clear').onclick = clearLog;
 // ---- sign-in ----
 async function screens() {
   const yes = signedIn(); $('signin').hidden = yes; $('signout').hidden = !yes;
-  if (yes) { ui.start(); const list = await load('list', 'dropbox'); if (list?.entries?.length) use(list); return refresh(); }
+  if (yes) { ui.start(); await lists.open(); const list = await load('list', 'dropbox'); if (list?.entries?.length) use(list); return refresh(); }
   if (!APP_KEY) { $('auth-link').hidden = true; $('signin-msg').textContent = 'No Dropbox app key has been set yet.'; return undefined; }
   $('auth-link').href = await signInUrl(); return undefined;
 }
@@ -80,9 +104,9 @@ $('code-go').onclick = async () => {
   try { await finishSignIn($('code').value); $('code').value = ''; $('signin-msg').textContent = ''; await screens(); } catch (e) { log(`sign-in failed: ${e.constructor.name}`); $('signin-msg').textContent = e.message; } finally { $('code-go').disabled = false; }
 };
 $('signout').onclick = async () => {
-  if (!confirm('Sign out of Dropbox on this device?')) return;
+  if (!confirm('Sign out of Dropbox on this device? Your favorites and playlists stay here.')) return;
   if (player.want) player.pause();
-  await signOut(); await wipe(); location.reload();
+  await signOut(); await wipe(); localStorage.removeItem('vinyl.state'); location.reload();
 };
 
 addEventListener('pagehide', () => log('page hidden for good or suspended'));
@@ -99,4 +123,5 @@ document.addEventListener('visibilitychange', () => {
 });
 showStop(before, true);
 if (before) saveState({ ...before, want: false, phase: 'paused' }); // explained once
+navigator.storage?.persist?.().catch(() => {}); // asks for favorites and playlists not to be cleared when space runs low
 screens();

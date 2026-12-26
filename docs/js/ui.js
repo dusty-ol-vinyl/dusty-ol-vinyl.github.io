@@ -1,43 +1,10 @@
 // Every screen the listener normally sees. Names are always set as text, never as HTML.
-import { find, mixed } from './library.js';
+import { find, mixed, byTitle } from './library.js';
 import { look, COLORS } from './standin.js';
+import { $, el, icon, btn, clock, count, List } from './dom.js';
+import { listScreens } from './ui-lists.js';
 
-const $ = (s, e = document) => e.querySelector(s);
-const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (tag === 'button') e.type = 'button'; return e; };
-const ICON = {
-  play: 'M7 4.5v15l12.5-7.5z', pause: 'M6 4.5h4.4v15H6zM13.6 4.500H18v15h-4.400z', next: 'M5 5l9.500 7L5 19zM16 5h3v14h-3z', prev: 'M19 5l-9.500 7L19 19zM5 5h3v14H5z',
-  back: 'M15.500 3.500L7 12l8.500 8.500 1.900-1.900L10.800 12l6.600-6.600z', down: 'M3.500 8.500L12 17l8.500-8.500-1.900-1.900L12 13.200 5.400 6.600z',
-  search: 'M10.500 3a7.500 7.500 0 1 0 4.600 13.400l4.700 4.700 1.900-1.900-4.700-4.700A7.500 7.500 0 0 0 10.500 3zm0 2.700a4.800 4.800 0 1 1 0 9.600 4.800 4.800 0 0 1 0-9.600z',
-  albums: 'M3.500 3.500h7.500v7.500H3.500zM13 3.500h7.500v7.500H13zM3.500 13h7.500v7.500H3.500zM13 13h7.500v7.500H13z',
-  artists: 'M12 3a4.300 4.300 0 1 1 0 8.600A4.300 4.300 0 0 1 12 3zm0 10.400c4.600 0 8 2.500 8 5.800V21H4v-1.800c0-3.300 3.400-5.800 8-5.800z',
-  shuffle: 'M16.500 4l4.500 4-4.500 4V9.300h-2.300L8.400 17.300H3v-2.600h4.100L12.900 6.700h3.600zM3 6.700h5.400l1.500 2.100-1.600 2.200L7.100 9.300H3zm9.600 6.300l1.600 1.700h2.300V12l4.500 4-4.500 4v-2.700h-3.600l-1.400-2z',
-  list: 'M3 5h18v2.600H3zM3 10.700h18v2.600H3zM3 16.400h18V19H3z', more: 'M5 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
-  close: 'M5.500 3.600L12 10.100l6.500-6.500 1.900 1.900L13.900 12l6.500 6.500-1.900 1.900L12 13.900l-6.500 6.500-1.900-1.900L10.100 12 3.600 5.500z',
-};
-const NS = 'http://www.w3.org/2000/svg';
-function icon(n) { const s = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', ICON[n]); s.append(p); return s; }
-function btn(cls, ic, label, fn, show = false) { const b = el('button', cls); if (ic) b.append(icon(ic)); if (show) b.append(el('span', '', label)); else b.setAttribute('aria-label', label); b.onclick = fn; return b; }
-const clock = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '–:––');
-const count = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
-
-// A list that only ever holds the rows on screen, however long it is.
-class List {
-  constructor(sc, rows, make) { this.sc = sc; this.make = make; this.box = el('div', 'vl'); this.live = new Map(); sc.append(this.box); sc.addEventListener('scroll', () => this.paint(), { passive: true }); this.set(rows); }
-  set(rows) { this.rows = rows; let y = 0; this.top = rows.map((r) => { const t = y; y += r.h; return t; }); this.box.style.height = `${y}px`; for (const e of this.live.values()) e.remove(); this.live.clear(); this.paint(); }
-  at(y) { let a = 0, b = this.rows.length - 1; while (a < b) { const m = (a + b + 1) >> 1; if (this.top[m] <= y) a = m; else b = m - 1; } return a; }
-  paint() {
-    if (!this.rows.length || !this.sc.clientHeight) return;
-    const y = this.sc.scrollTop - this.box.offsetTop, a = this.at(y - 260), b = this.at(y + this.sc.clientHeight + 420);
-    this.first = this.at(y + 60);
-    for (const [i, e] of this.live) if (i < a || i > b) { e.remove(); this.live.delete(i); }
-    const f = document.createDocumentFragment();
-    for (let i = a; i <= b; i++) if (!this.live.has(i)) { const e = this.make(this.rows[i], i); e.classList.add('vrow'); e.style.transform = `translateY(${this.top[i]}px)`; e.style.height = `${this.rows[i].h}px`; f.append(e); this.live.set(i, e); }
-    this.box.append(f); this.onpaint?.();
-  }
-  to(i) { this.sc.scrollTop = this.box.offsetTop + this.top[i]; this.paint(); }
-}
-
-export function createUI({ player, art, audio, onRefresh, onDiagnostics }) {
+export function createUI({ player, art, lists, mixes, audio, fetchFile, onRefresh, onDiagnostics }) {
   const app = $('#app'), stage = $('#stage'), dock = $('#dock'), np = $('#np'), mini = $('#mini'), jump = $('#jump');
   let lib = { artists: [], albums: [], tracks: [] }, tab = 'albums', tabs = {}, stack = [], status = { text: '', again: false };
 
@@ -45,13 +12,20 @@ export function createUI({ player, art, audio, onRefresh, onDiagnostics }) {
   function stand(title, artist) { const s = el('span', `stand t${COLORS.indexOf(look(title, artist))}${title.length > 42 ? ' long' : ''}`); s.append(el('b', '', title), el('i', '', artist)); return s; }
   function show(w, url) { const i = el('img'); i.alt = ''; i.decoding = 'async'; i.src = url; w.replaceChildren(i); }
   function pic(al) {
-    const w = el('span', 'cov'); w.dataset.al = al.id; const known = art.small.get(al.id);
-    if (known) show(w, known); else {
-      if (!art.hasPicture(al)) w.append(stand(al.title, al.artist));
-      if (known === undefined) art.browse(al, () => w.isConnected).then((url) => { if (url) show(w, url); else if (!w.firstChild) w.append(stand(al.title, al.artist)); });
-    }
-    return w;
+    const w = el('span', 'cov'); w.dataset.al = al.id; w.al = al; fetchInto(w, al, 0); return w;
   }
+  function fetchInto(w, al, tries) {
+    const known = art.small.get(al.id);
+    if (known) show(w, known); else {
+      if (!w.firstChild && !art.hasPicture(al)) w.append(stand(al.title, al.artist));
+      if (known === undefined) art.browse(al, () => w.isConnected).then((url) => {
+        if (url) show(w, url); else if (!w.firstChild) w.append(stand(al.title, al.artist));
+        if (url === undefined && tries < 4) setTimeout(() => { if (w.isConnected && !document.hidden) fetchInto(w, al, tries + 1); }, 2000 * 2 ** tries); // the connection failed: try again shortly
+      });
+    }
+  }
+  const missed = () => { if (!document.hidden) for (const w of document.querySelectorAll('.cov[data-al]')) if (!w.querySelector('img') && art.small.get(w.al.id) === undefined) fetchInto(w, w.al, 0); };
+  addEventListener('online', missed); document.addEventListener('visibilitychange', missed);
   art.onCover = (id, url) => { for (const w of document.querySelectorAll('.cov[data-al]')) if (w.dataset.al === id) show(w, url); };
   // The song now playing has its own, larger cover once it is found.
   function playing(t) { const c = player.track === t ? player.cover : null; if (!c?.url || c.kind === 'made') { if (c) { const w = el('span', 'cov'); w.append(stand(t.al.title, t.al.artist)); return w; } return pic(t.al); } const w = el('span', 'cov'); show(w, c.url); return w; }
@@ -62,18 +36,19 @@ export function createUI({ player, art, audio, onRefresh, onDiagnostics }) {
   function playMixed(list) { const q = ok(list); if (q.length) player.playFrom(mixed(q), 0, q); }
 
   // ---- getting around ----
+  const LETTERS = ['albums', 'artists', 'songs'];
   const screen = (cls, narrow) => { const e = el('section', `screen ${cls}`); e.sc = el('div', `sc${narrow ? ' narrow' : ''}`); e.append(e.sc); return e; };
   function arrange() {
     for (const e of stage.children) e.hidden = true;
     const top = stack.at(-1), on = top || tabs[tab]; if (!on) return;
-    on.hidden = false; if (on.y != null) on.sc.scrollTop = on.y; on.list?.paint();
-    $('#back').hidden = !top; for (const b of document.querySelectorAll('#nav [data-t]')) b.setAttribute('aria-current', b.dataset.t === tab ? 'page' : 'false');
-    const asking = !top && tab === 'search'; $('#ask').hidden = !asking; app.classList.toggle('asking', asking); jump.hidden = Boolean(top) || tab === 'search' || !lib.albums.length;
+    on.hidden = false; on.open?.(); if (on.y != null) on.sc.scrollTop = on.y; on.list?.paint();
+    $('#bar').hidden = !top; for (const b of document.querySelectorAll('#nav [data-t]')) b.setAttribute('aria-current', b.dataset.t === tab ? 'page' : 'false');
+    const asking = !top && tab === 'search'; $('#ask').hidden = !asking; app.classList.toggle('asking', asking); jump.hidden = Boolean(top) || !LETTERS.includes(tab) || !lib.albums.length;
   }
   // iOS forgets how far a hidden screen was scrolled, so it is noted first.
   function leave() { const e = stack.at(-1) || tabs[tab]; if (e) e.y = e.sc.scrollTop; }
   function go(t) { if (t === tab && !stack.length) { tabs[t].y = 0; tabs[t].sc.scrollTop = 0; } else leave(); while (stack.length) stack.pop().remove(); tab = t; arrange(); if (t === 'search') $('#q').focus({ preventScroll: true }); }
-  function push(e) { leave(); $('#q').blur(); stack.push(e); stage.append(e); arrange(); }
+  function push(e) { leave(); $('#q').blur(); e.classList.add('under-bar'); stack.push(e); stage.append(e); arrange(); }
   function back() { stack.pop()?.remove(); arrange(); }
   function openAlbum(al) { push(albumPage(al)); }
 
@@ -98,20 +73,27 @@ export function createUI({ player, art, audio, onRefresh, onDiagnostics }) {
     s.list = new List(s.sc, lib.artists.map((a) => ({ a, L: a.letter, h: 58 })), ({ a }) => { const b = el('button', 'ar'); b.append(el('b', '', a.name), el('i', '', a.albums.length)); b.setAttribute('aria-label', `${a.name}, ${count(a.albums.length, 'album')}`); b.onclick = () => push(artistPage(a)); return b; });
     s.list.onpaint = label; s.sc.addEventListener('scroll', wake, { passive: true }); return s;
   }
-  function row(t, list, { cover = false, n = t.track ?? '' } = {}) {
+  // Sorting thousands of songs waits until this screen is first opened.
+  function songsScreen() {
+    const s = screen('songs', true), top = el('header', 'top'); top.append(holdable(el('h1', 'big', 'Songs'))); let list = null;
+    if (lib.tracks.length) top.append(btn('pill', 'shuffle', 'Shuffle all', () => playMixed(lib.tracks), true));
+    s.sc.append(top); s.list = new List(s.sc, [], (r) => row(r.t, list, { cover: true }));
+    s.open = () => { if (list) return; const r = byTitle(lib.tracks); list = r.map((x) => x.t); s.list.set(r.map((x) => ({ ...x, h: 66 }))); };
+    s.list.onpaint = label; s.sc.addEventListener('scroll', wake, { passive: true }); return s;
+  }
+  function row(t, list, { cover = false, n = t.track ?? '', from = null } = {}) {
     const d = el('div', 'line'), b = el('button', 'tr'), m = el('span', 'tt'); d.dataset.id = t.id; m.append(el('b', '', t.title));
     const sub = t.protected ? 'Copy-protected, can’t play' : cover ? `${t.artist} · ${t.al.title}` : t.artist !== t.al.artist ? t.artist : '';
-    if (sub) m.append(el('i', '', sub)); b.append(cover ? pic(t.al) : el('span', 'no', n), m); b.disabled = t.protected; b.onclick = () => play(list, t);
-    d.append(b); if (!t.protected) d.append(btn('more', 'more', `More for ${t.title}`, () => options(t))); if (player.track?.id === t.id) d.classList.add('on'); return d;
+    if (sub) m.append(el('i', '', sub)); b.append(cover ? pic(t.al) : el('span', 'no', n), m, icon('heart')); if (lists.liked.has(t.id)) d.classList.add('fav'); b.disabled = t.protected; b.onclick = () => play(list, t);
+    d.append(b); if (!t.protected) d.append(btn('more', 'more', `More for ${t.title}`, () => options(t, from))); if (player.track?.id === t.id) d.classList.add('on'); return d;
   }
-  const deeds = (list) => { const d = el('div', 'deeds'); d.append(btn('pill go', 'play', 'Play', () => play(list, ok(list)[0]), true), btn('pill', 'shuffle', 'Shuffle', () => playMixed(list), true)); for (const b of d.children) b.disabled = !ok(list).length; return d; };
+  const deeds = (list, more) => { const d = el('div', 'deeds'); d.append(btn('pill go', 'play', 'Play', () => play(list, ok(list)[0]), true), btn('pill', 'shuffle', 'Shuffle', () => playMixed(list), true)); for (const b of d.children) b.disabled = !ok(list).length; if (more) d.append(more); return d; };
   function albumPage(al) {
     const s = screen('album', true), h = el('div', 'hero'), m = el('div', 'meta'), by = el('button', 'by', al.artist); h.append(pic(al));
-    by.onclick = () => push(artistPage(al.a)); m.append(el('h1', '', al.title), by, el('p', 'dim', count(al.tracks.length, 'song'))); s.sc.append(h, m, deeds(al.tracks));
+    by.onclick = () => push(artistPage(al.a)); m.append(el('h1', '', al.title), by, el('p', 'dim', count(al.tracks.length, 'song'))); s.sc.append(h, m, deeds(al.tracks, btn('pill add', 'plus', `Add ${al.title} to a playlist`, () => pl.pick(ok(al.tracks)))));
     const discs = new Set(al.tracks.map((t) => t.disc ?? 1)).size > 1, rows = []; let d = null;
     for (const t of al.tracks) { if (discs && (t.disc ?? 1) !== d) { d = t.disc ?? 1; rows.push({ d, h: 48 }); } rows.push({ t, h: 57 }); }
     s.list = new List(s.sc, rows, (r) => (r.t ? row(r.t, al.tracks) : el('h2', 'part', `Disc ${r.d}`)));
-    const first = ok(al.tracks)[0]; if (first && !art.hasPicture(al)) art.get(first); // looks inside one song, only now that the album is open
     return s;
   }
   function artistPage(a) {
@@ -145,11 +127,22 @@ export function createUI({ player, art, audio, onRefresh, onDiagnostics }) {
     const s = sheet('Jump to'), g = el('div', 'abc'); for (const L of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#') { const b = el('button', '', L); b.disabled = !have.has(L); b.onclick = () => { s.remove(); l.to(have.get(L)); }; g.append(b); } s.body.append(g);
   };
   function sheet(title) { const s = el('div', 'sheet'), b = el('div', 'in'); s.setAttribute('role', 'dialog'); s.setAttribute('aria-label', title); b.append(el('h2', '', title)); s.body = b; s.append(b, btn('shut', 'down', 'Close', () => s.remove(), true)); s.onclick = (e) => { if (e.target === s) s.remove(); }; app.append(s); return s; }
-  function options(t) {
-    const s = sheet(t.title), add = (text, fn) => { const b = el('button', 'act', text); b.onclick = () => { s.remove(); fn(); }; s.body.append(b); };
+  const act = (s, text, fn) => { const b = el('button', 'act', text); b.onclick = () => { s.remove(); fn(); }; s.body.append(b); return b; };
+  function options(t, from) {
+    const s = sheet(t.title), add = (text, fn) => act(s, text, fn);
+    add(lists.liked.has(t.id) ? 'Remove from Favorites' : 'Add to Favorites', () => like(t)); add('Add to a playlist', () => pl.pick([t]));
+    if (from && from.p !== lists.favorites) add('Remove from this playlist', () => lists.drop(from.p, from.s));
+    add('Make a mix like this', () => { closeNow(); pl.mix(`Like ${t.title}`, mixes.like(t)); });
     add('Play next', () => { player.addNext(t); note('Playing next.', true); }); add('Add to the end of Up next', () => { player.addLast(t); note('Added to Up next.', true); });
     add('Go to album', () => { closeNow(); openAlbum(t.al); }); add(`Go to ${t.al.artist}`, () => { closeNow(); push(artistPage(t.al.a)); });
   }
+
+  function like(t) { lists.toggle(t); }
+  const heart = (b, t) => { const on = lists.liked.has(t.id); b.setAttribute('aria-pressed', String(on)); };
+  lists.onChange = () => {
+    for (const d of document.querySelectorAll('.line[data-id]')) d.classList.toggle('fav', lists.liked.has(d.dataset.id));
+    if (!np.hidden && player.track) heart($('.like', np), player.track); tabs.lists?.draw(); for (const e of stack.slice()) e.draw?.();
+  };
 
   // ---- now playing ----
   let npKey = null;
@@ -159,12 +152,12 @@ export function createUI({ player, art, audio, onRefresh, onDiagnostics }) {
     const a = el('div', 'art'), m = el('div', 'words'), pr = el('div', 'prog'), r = el('input'), tm = el('div', 'tm'), c = el('div', 'ctl'), x = el('div', 'extra'); a.append(playing(t));
     const by = el('button', 'by', t.artist), from = el('button', 'from', t.album || t.al.title); by.onclick = () => { closeNow(); push(artistPage(t.al.a)); }; from.onclick = () => { closeNow(); openAlbum(t.al); }; m.append(el('h1', '', t.title), by, from);
     r.type = 'range'; r.min = 0; r.max = 1000; r.value = 0; r.id = 'seek'; r.setAttribute('aria-label', 'Place in the song'); r.oninput = () => { r.held = true; fill(r, r.value / 1000); }; r.onchange = () => { r.held = false; player.seek(r.value / 1000 * audio.duration); }; tm.append(el('span', 'a'), el('span', 'b')); pr.append(r, tm);
-    c.append(btn('prev', 'prev', 'Previous song', () => player.prev()), btn('pp', 'play', 'Play', toggle), btn('next', 'next', 'Next song', () => player.next()));
+    const lk = btn('like', 'heart', 'Favorite', () => like(t)); heart(lk, t); c.append(lk, btn('prev', 'prev', 'Previous song', () => player.prev()), btn('pp', 'play', 'Play', toggle), btn('next', 'next', 'Next song', () => player.next()), btn('opts', 'more', 'More for this song', () => options(t)));
     x.append(btn('mix', 'shuffle', 'Shuffle', () => player.shuffle(!player.order, mixed), true), btn('hide', 'down', 'Keep browsing', closeNow, true), btn('up', 'list', 'Up next', upNext, true)); np.replaceChildren(a, m, pr, c, x);
   }
   const fill = (r, f) => { r.style.setProperty('--f', `${f * 100}%`); };
   function upNext() {
-    const s = sheet('Up next'), l = el('div'); s.body.append(l);
+    const s = sheet('Up next'), l = el('div'); act(s, 'Save as a playlist', () => pl.pick(player.queue.slice(player.i))); s.body.append(l);
     const draw = () => {
       l.replaceChildren(); const from = player.i + 1, some = player.queue.slice(from, from + 100);
       some.forEach((t, k) => { const d = el('div', 'line'), b = el('button', 'tr'), m = el('span', 'tt'); m.append(el('b', '', t.title), el('i', '', t.artist)); b.append(el('span', 'no', k + 1), m); b.onclick = () => { s.remove(); player.jump(from + k); }; d.append(b, btn('more', 'close', `Remove ${t.title}`, () => { player.remove(from + k); draw(); })); l.append(d); });
@@ -179,13 +172,13 @@ export function createUI({ player, art, audio, onRefresh, onDiagnostics }) {
   const face = (b) => { const n = player.want ? 'pause' : 'play'; if (b.dataset.n !== n) { b.dataset.n = n; b.replaceChildren(icon(n)); b.setAttribute('aria-label', n === 'pause' ? 'Pause' : 'Play'); } };
   function paint() {
     const t = player.track; app.classList.toggle('has', Boolean(t)); mini.hidden = !t; if (!t) return;
-    const key = `${t.id} ${player.cover?.kind ?? ''}`, f = audio.duration ? Math.min(1, audio.currentTime / audio.duration) : 0, sub = WORD[player.phase] || t.artist;
+    const key = `${t.id} ${player.cover?.kind ?? ''}`, at = audio.duration ? audio.currentTime : player.last, f = audio.duration ? Math.min(1, at / audio.duration) : 0, sub = WORD[player.phase] || t.artist;
     if (miniKey !== key) { miniKey = key; const o = $('.open', mini), w = el('span', 'cap'); w.append(el('b', '', t.title), el('i')); o.replaceChildren(playing(t), w); o.setAttribute('aria-label', `Now playing: ${t.title}. Open`); }
     const i = $('.cap i', mini); if (i.textContent !== sub) i.textContent = sub; face($('.pp', mini)); $('.fill', mini).style.transform = `scaleX(${f})`;
     if (last !== t.id) { last = t.id; for (const d of document.querySelectorAll('.line[data-id]')) d.classList.toggle('on', d.dataset.id === t.id); }
     if (np.hidden) return;
     if (npKey !== t.id) { npKey = t.id; np.key = key; buildNow(t); } else if (np.key !== key) { np.key = key; $('.art', np).replaceChildren(playing(t)); }
-    const r = $('input', np); if (!r.held) { r.value = f * 1000; fill(r, f); } $('.a', np).textContent = clock(audio.currentTime); $('.b', np).textContent = Number.isFinite(audio.duration) ? `−${clock(audio.duration - audio.currentTime)}` : '–:––';
+    const r = $('input', np); if (!r.held) { r.value = f * 1000; fill(r, f); } $('.a', np).textContent = clock(at); $('.b', np).textContent = Number.isFinite(audio.duration) ? `−${clock(audio.duration - audio.currentTime)}` : '–:––';
     face($('.pp', np)); $('.mix', np).setAttribute('aria-pressed', String(Boolean(player.order))); const by = $('.by', np); if (by.textContent !== sub) by.textContent = sub;
   }
 
@@ -197,12 +190,13 @@ export function createUI({ player, art, audio, onRefresh, onDiagnostics }) {
 
   function setStatus(text, again = false) { status = { text, again }; drawStatus(); }
   function drawStatus() { const s = $('#status'); if (!s) return; s.replaceChildren(); s.hidden = !status.text; if (status.text) s.append(el('span', '', status.text)); if (status.again) s.append(btn('pill', null, 'Check again', onRefresh, true)); }
-  function rebuild() { leave(); const y = Object.fromEntries(Object.entries(tabs).map(([k, e]) => [k, e.y])); for (const e of Object.values(tabs)) e.remove(); tabs = { albums: albumsScreen(), artists: artistsScreen(), search: searchScreen() }; for (const k in tabs) { tabs[k].y = y[k]; stage.prepend(tabs[k]); } drawStatus(); arrange(); label(); }
-  function setLibrary(next) { lib = next; rebuild(); }
+  function rebuild() { leave(); const y = Object.fromEntries(Object.entries(tabs).map(([k, e]) => [k, e.y])); for (const e of Object.values(tabs)) e.remove(); tabs = { albums: albumsScreen(), artists: artistsScreen(), songs: songsScreen(), lists: pl.main(), search: searchScreen() }; for (const k in tabs) { tabs[k].y = y[k]; stage.prepend(tabs[k]); } drawStatus(); arrange(); label(); }
+  function setLibrary(next, files) { lib = next; pl.setFiles(files); rebuild(); for (const e of stack) e.draw?.(); }
+  const pl = listScreens({ lists, mixes, screen, push, back, sheet, act, row, deeds, ok, pic, note, fetchFile });
 
   // ---- the bar at the bottom ----
-  const nav = $('#nav'), b0 = btn('', 'back', 'Back', back, true); b0.id = 'back'; b0.hidden = true; nav.append(b0);
-  for (const [t, n] of [['albums', 'Albums'], ['artists', 'Artists'], ['search', 'Search']]) { const b = btn('', t, n, () => go(t), true); b.dataset.t = t; nav.append(b); }
+  const nav = $('#nav'), b0 = btn('', 'back', 'Back', back, true); b0.id = 'back'; $('#bar').append(b0);
+  for (const [t, n] of [['albums', 'Albums'], ['artists', 'Artists'], ['songs', 'Songs'], ['lists', 'Playlists'], ['search', 'Search']]) { const b = btn('', t, n, () => go(t), true); b.dataset.t = t; nav.append(b); }
   { const o = el('button', 'open'); o.onclick = openNow; mini.append(o, btn('pp', 'play', 'Play', toggle), btn('next', 'next', 'Next song', () => player.next()), el('span', 'fill')); }
   const q = $('#q'); let typed; q.oninput = () => { clearTimeout(typed); typed = setTimeout(() => tabs.search.find(q.value), 60); }; $('#ask').onsubmit = (e) => { e.preventDefault(); q.blur(); };
   // The iPhone keyboard covers the page rather than shrinking it, so the app fits itself to what is left.

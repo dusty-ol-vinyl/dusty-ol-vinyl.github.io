@@ -7,16 +7,17 @@ import { standIn } from './standin.js';
 import { load, save } from './store.js';
 
 const WINDOW = 65536, MAX_PICTURE = 4e6, KEEP = 24;
+const GLANCE = 16384, LOOKS = 3; // while browsing: smaller pieces, and at most this many songs of an album
 const MIXED = /^(compilations|various artists|unknown artist)$/i;
 
 // ---- reading a remote file a piece at a time ----
 export class Pieces {
-  constructor(size, read) { this.size = size; this.read = read; this.at = 0; this.buf = new Uint8Array(0); }
+  constructor(size, read, least = WINDOW) { this.size = size; this.read = read; this.least = least; this.at = 0; this.buf = new Uint8Array(0); }
   async bytes(at, len) {
     len = Math.min(len, this.size - at);
     if (at < 0 || len <= 0) return new Uint8Array(0);
     if (at < this.at || at + len > this.at + this.buf.length) {
-      this.buf = await this.read(at, Math.min(Math.max(len, WINDOW), this.size - at)); this.at = at;
+      this.buf = await this.read(at, Math.min(Math.max(len, this.least), this.size - at)); this.at = at;
     }
     return this.buf.subarray(at - this.at, at - this.at + len);
   }
@@ -127,7 +128,7 @@ export async function pictureInside(src) {
 
 // ---- turning bytes into something the lock screen accepts ----
 const dataUrl = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob); });
-async function finish(raw) {
+async function finish(raw, most = 640, plain = 4e5) {
   // Dropbox labels pictures as plain files, so the label is set from the picture itself.
   const type = kindOf(new Uint8Array(await raw.slice(0, 8).arrayBuffer())); if (!type) throw new TypeError('not a picture');
   const blob = new Blob([raw], { type });
@@ -135,8 +136,8 @@ async function finish(raw) {
   if (document.hidden) return dataUrl(blob);
   const img = await createImageBitmap(blob); // also proves that it is a picture
   try {
-    const k = 640 / Math.max(img.width, img.height);
-    if (k >= 1 && blob.size < 4e5) return await dataUrl(blob);
+    const k = most / Math.max(img.width, img.height);
+    if (k >= 1 && blob.size < plain) return await dataUrl(blob);
     const c = document.createElement('canvas'), m = Math.min(k, 1);
     c.width = Math.max(1, Math.round(img.width * m)); c.height = Math.max(1, Math.round(img.height * m));
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
@@ -196,30 +197,51 @@ export class Art {
   }
 
   // ---- covers for browsing ----
-  // Only pictures already in album folders are fetched while browsing. One found inside a song is
-  // remembered on this device, so its album shows it from then on.
+  // A picture in the album folder, or else one inside its songs. Either is remembered on this device,
+  // and so is "none", so each album is only looked at once.
   #found(id, pic, url) { this.#remember(id, url); save('covers', id, { pic, url }); this.onCover?.(id, url); }
   #remember(id, url) { this.small.delete(id); this.small.set(id, url); if (this.small.size > 240) this.small.delete(this.small.keys().next().value); }
   hasPicture(al) { return Boolean(this.small.get(al.id) || this.#folder(al.tracks[0])); }
+  // Folders of loose songs have no cover of their own.
+  #samples(al) {
+    const t = al.tracks.filter((x) => !x.protected); if (!al.tracks[0].album || /^unknown album$/i.test(al.title)) return [];
+    return [...new Set([t[0], t[t.length >> 1], t.at(-1)])].filter(Boolean).slice(0, LOOKS);
+  }
   // A web address, null for "has none", or undefined for "could not tell this time".
   async browse(al, wanted) {
     if (this.small.has(al.id)) return this.small.get(al.id);
     const pic = this.#folder(al.tracks[0]), kept = await load('covers', al.id);
-    if (kept && kept.pic === (pic?.id ?? '')) { this.#remember(al.id, kept.url); return kept.url; }
-    if (!pic) { this.#remember(al.id, null); return null; }
+    if (kept && kept.pic === (pic?.id ?? '') && (kept.url || kept.n === al.tracks.length)) { this.#remember(al.id, kept.url); return kept.url; }
+    if (!pic && !this.#samples(al).length) { this.#remember(al.id, null); return null; }
     return new Promise((ok) => { this.line.push({ al, pic, wanted, ok }); this.#next(); });
   }
   // Newest request first, and none for covers that have already scrolled away.
   async #next() {
     if (this.running >= 5 || !this.line.length) return;
     const { al, pic, wanted, ok } = this.line.pop();
-    if (this.small.has(al.id)) ok(this.small.get(al.id)); else if (!wanted()) ok(undefined);
+    if (this.small.has(al.id)) ok(this.small.get(al.id)); else if (document.hidden || !wanted()) ok(undefined);
     else {
       this.running++;
-      try { const url = await dataUrl(new Blob([await thumbnail(pic.id, 'w640h480')], { type: 'image/jpeg' })); this.#remember(al.id, url); save('covers', al.id, { pic: pic.id, url }); ok(url); } catch (e) { if (!(e instanceof NetworkError)) this.#remember(al.id, null); ok(undefined); }
+      try {
+        const url = (pic && await this.#shown(() => thumbnail(pic.id, 'w640h480'))) || await this.#within(al);
+        // Nothing is noted if the app was put away meanwhile: pictures can't be shrunk then.
+        if (document.hidden) ok(undefined); else { this.#remember(al.id, url); save('covers', al.id, { pic: pic?.id ?? '', url, n: al.tracks.length }); ok(url); }
+      } catch { ok(undefined); } // the connection: asked again next time it is on screen
       this.running--;
     }
     this.#next();
+  }
+
+  async #shown(f) { try { return await finish(await f(), 480, 1.5e5); } catch (e) { if (e instanceof NetworkError) throw e; return null; } }
+  async #within(al) {
+    for (const t of this.#samples(al)) {
+      const url = await this.#shown(async () => {
+        const p = await pictureInside(new Pieces(t.size, (at, len) => readRange(t.id, at, len), GLANCE)); if (!p) throw new TypeError('none');
+        return new Blob([p.bytes], { type: p.type });
+      });
+      if (url) return url;
+    }
+    return null;
   }
 
   // Made covers are drawn ahead, while the screen is on, for the albums coming up.

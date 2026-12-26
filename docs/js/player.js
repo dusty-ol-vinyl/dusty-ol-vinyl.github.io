@@ -8,8 +8,8 @@ const LINK_MAX_AGE = 3.5 * 3600e3; // Dropbox links last about 4 hours
 const MAX_SKIPS = 5;
 
 export class Player {
-  constructor(audio, { onChange, onNotice, art }) {
-    this.audio = audio; this.art = art; this.onChange = onChange; this.onNotice = onNotice;
+  constructor(audio, { onChange, onNotice, onQueue, art }) {
+    this.audio = audio; this.art = art; this.onChange = onChange; this.onNotice = onNotice; this.onQueue = onQueue;
     this.queue = []; this.order = null; this.i = -1; this.method = 'loop';
     this.want = false; this.phase = 'idle'; this.gen = 0;
     this.last = 0; this.moving = false; this.retriedAt = null; this.skips = 0;
@@ -42,7 +42,7 @@ export class Player {
   #tag(n = this.i) { return `#${n + 1} ${this.queue[n]?.ext ?? '?'}`; }
   #state(phase) {
     this.phase = phase; this.beat = Date.now();
-    if (this.track) saveState({ title: this.track.title, pos: this.last, want: this.want, phase });
+    if (this.track) saveState({ id: this.track.id, i: this.i, title: this.track.title, pos: this.last, want: this.want, phase });
     this.onChange();
   }
 
@@ -52,8 +52,11 @@ export class Player {
   // order: the unshuffled list, when the queue is a shuffled one.
   playFrom(queue, i, order = null) {
     this.queue = queue.slice(); this.order = order; this.finished = this.finishedHidden = 0; this.skips = 0; this.dead.clear(); this.pictured.clear();
-    this.#unlock(); this.#go(i, 'tap'); this.art.prepare(queue.slice(i));
+    this.#keep(); this.#unlock(); this.#go(i, 'tap'); this.art.prepare(queue.slice(i));
   }
+  // Puts back last time's queue without starting it.
+  restore(queue, i, pos, order) { this.queue = queue; this.order = order; this.i = i; this.last = pos; this.phase = 'paused'; this.cover = this.art.ready(this.track); this.onChange(); }
+  #keep() { this.onQueue?.({ ids: this.queue.map((t) => t.id), order: this.order?.map((t) => t.id) ?? null }); }
   play() {
     if (!this.track) return;
     this.#unlock();
@@ -80,7 +83,7 @@ export class Player {
     if (on) { this.order = this.queue; this.queue = [t, ...mix(this.queue.filter((_, k) => k !== this.i))]; this.i = 0; } else { this.queue = this.order; this.order = null; this.i = Math.max(0, this.queue.indexOf(t)); }
     this.#queued();
   }
-  #queued() { log(`queue changed: ${this.queue.length - this.i - 1} to come`); if (this.want) this.#prefetch(); this.onChange(); }
+  #queued() { log(`queue changed: ${this.queue.length - this.i - 1} to come`); if (this.want) this.#prefetch(); this.#keep(); if (this.track) this.#state(this.phase); else this.onChange(); }
 
   // iOS allows later play() calls once the element has been used inside a tap.
   #unlock() { if (!this.unlocked) { this.unlocked = true; this.audio.load(); } }

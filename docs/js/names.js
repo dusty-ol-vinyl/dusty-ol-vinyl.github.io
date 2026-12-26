@@ -34,7 +34,7 @@ export function buildTracks(entries) {
     const part = dirs.length > 2 ? /^(?:cd|dis[ck])\s*(\d+)/i.exec(dirs[dirs.length - 1]) : null, deep = part ? dirs.length - 1 : dirs.length;
     const ext = e.name.split('.').pop().toLowerCase();
     tracks.push({
-      id: e.id, size: e.size, ext, protected: ext === 'm4p',
+      id: e.id, path: e.path_lower, size: e.size, ext, protected: ext === 'm4p',
       title: p.title, disc: p.disc ?? (part ? +part[1] : null), track: p.track,
       artist: p.artist || dirs[0] || 'Unknown Artist', album: deep > 1 ? dirs[deep - 1] : '',
       top: dirs[0] || 'Unknown Artist', dir: low.join('/'), adir: low.slice(0, deep).join('/'),

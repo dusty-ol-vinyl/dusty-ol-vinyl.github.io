@@ -35,6 +35,10 @@ export function find(lib, text) {
   };
   return { artists: pick(lib.artists), albums: pick(lib.albums), tracks: pick(lib.tracks) };
 }
+// Every song by title, ignoring "The" and punctuation at the front.
+export function byTitle(tracks) {
+  return tracks.map((t) => { const k = sortKey(t.title); return { t, k, L: letter(k) }; }).sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
+}
 export function mixed(list) {
   const a = list.slice();
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }

@@ -133,6 +133,7 @@ class Fake:
             if self.reset and 'cursor' in arg: self.reset = False; return j({'error_summary': 'reset/'}, 409)
             end = min(at + self.page, len(self.entries))
             return j({'entries': self.entries[at:end], 'cursor': str(end), 'has_more': end < len(self.entries)})
+        if path == '/2/auth/token/revoke': return j({})
         if path == '/2/files/get_temporary_link':
             if arg['path'] in self.missing: return j({'error_summary': 'path/not_found/'}, 409)
             return j({'link': f'https://{MEDIA}/cd/0/get/{arg["path"][3:]}/{len(self.calls)}/file'})
