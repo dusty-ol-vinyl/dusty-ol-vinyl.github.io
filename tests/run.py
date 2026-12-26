@@ -109,15 +109,16 @@ def browse(b):
     p.click('#np .mix'); p.click('#np .up'); assert order() == ['BOne4', 'BTwo1', 'BTwo2', 'BTwo3', 'BTwo4'], order(); p.click('.shut'); assert t.log().count('start #') == n, 'shuffling interrupted the song'
     p.click('#np .hide'); p.click('[data-t=albums]'); p.click('.all'); t.until("document.querySelector('#np').hidden && document.querySelector('#mini')"); p.click('#mini .open'); p.click('#np .up'); assert '24' not in order() and len(order()) == 24
     # Opening again shows the list from this device at once, even without a connection, and notes later changes.
-    p.close(); t.fake.down = True; t.open(); t.until("document.querySelectorAll('.albums .al').length === 7", 4000); p = t.page
+    p.close(); t.fake.down = True; t.open(); t.until("document.querySelectorAll('.albums .al').length === 7", 4000); p = t.page; t.wait_log('listing failed', secs=40)
     calls = len(t.fake.calls); t.fake.down = False; e = t.fake.entries; e.append({'.tag': 'deleted', 'name': 'Band A', 'path_lower': '/band a', 'path_display': '/Band A'})
     e += [{'.tag': 'folder', 'name': 'New', 'path_lower': '/new', 'path_display': '/New', 'id': 'id:dn'}, {'.tag': 'folder', 'name': 'Fresh', 'path_lower': '/new/fresh', 'path_display': '/New/Fresh', 'id': 'id:dm'}, {'.tag': 'file', 'name': '1. Hi.mp3', 'path_lower': '/new/fresh/1. hi.mp3', 'path_display': '/New/Fresh/1. Hi.mp3', 'id': 'id:f0', 'size': 9}]
-    t.press('refresh'); t.until("document.querySelector('.albums').textContent.includes('Fresh')"); assert 'Band A' not in t.text('.albums'); assert [c[1] for c in t.fake.calls[calls:]] == ['/2/files/list_folder/continue'], t.fake.calls[calls:]
+    # Coming back to the app checks again after a failed check, without being asked.
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))"); t.until("document.querySelector('.albums').textContent.includes('Fresh')"); assert 'Band A' not in t.text('.albums'); assert [c[1] for c in t.fake.calls[calls:]] == ['/2/files/list_folder/continue'], t.fake.calls[calls:]
     t.fake.reset = True; t.press('refresh'); t.wait_log('starting the list again'); t.until("!document.getElementById('refresh').disabled"); assert 'Fresh' in t.text('.albums')
     # The diagnostics page opens only by pressing and holding the heading
     assert p.is_hidden('#diag'); p.hover('.albums h1'); p.mouse.down(); p.wait_for_timeout(1100); p.mouse.up(); assert p.is_visible('#diag') and 'Copy log' in t.text('#diag'); p.click('#diag-close'); assert p.is_hidden('#diag')
     p.on('dialog', lambda d: d.accept()); t.press('signout'); t.until("!document.getElementById('signin').hidden"); assert p.evaluate("import('/js/store.js').then(m => m.load('list', 'dropbox'))") is None, 'the list survived signing out'
-    assert t.text('#q') == '' and all('ERR_' in x or 'Failed' in x for x in t.errors), t.errors
+    assert t.text('#q') == '' and all('ERR_' in x or 'Failed' in x or 'cannot load https://api.dropboxapi.com' in x for x in t.errors), t.errors
 
 
 def _ten(b, method):
@@ -299,7 +300,9 @@ def looks(b):
     p.click('#mini .open'); see('6-now-playing'); p.click('#np .up'); see('7-up-next'); p.click('.shut'); p.click('#np .hide'); t.play(1, 2); t.wait_log('playing #2', 2); p.click('#mini .open'); see('8-now-playing-cover'); p.click('#np .hide'); p.locator('.album:not([hidden]) .more').first.click(); see('9-more'); p.click('.shut')
     p.click('[data-t=albums]'); p.click('#jump', force=True) if p.locator('#jump.up').count() else p.locator('#jump').evaluate('e => e.click()'); see('10-jump'); p.click('.shut'); assert len(spots) == 1, spots
     p.set_viewport_size({'width': 1200, 'height': 800}); see('11-mac'); assert p.locator('.albums .shelf').first.locator('.al').count() <= 5
-    assert not bad, '\n'.join(map(str, bad)); assert not t.errors, t.errors
+    # For each screenshot Playwright adds an empty <style> in WebKit only, which the site's policy refuses. Other scenarios would catch a refusal of our own.
+    errs = [e for e in t.errors if not (sys.argv[1] == 'webkit' and e.startswith('Refused to apply a stylesheet'))]
+    assert not bad, '\n'.join(map(str, bad)); assert not errs, errs
 
 
 if __name__ == '__main__':
@@ -309,5 +312,5 @@ if __name__ == '__main__':
         for n in sys.argv[2:]:
             t0 = time.time()
             try: globals()[n](b); print(f'ok   {sys.argv[1]} {n} {time.time() - t0:.0f}s')
-            except Exception: failed = 1; e = sys.exc_info()[1]; print(f'FAIL {sys.argv[1]} {n} lines {[f.lineno for f in traceback.extract_tb(e.__traceback__) if "run.py" in f.filename]}: {str(e)[:2500]}')
+            except Exception: failed = 1; e = sys.exc_info()[1]; print(f'FAIL {sys.argv[1]} {n} lines {[f.lineno for f in traceback.extract_tb(e.__traceback__) if "run.py" in f.filename]}: {(m := str(e))[:300]}' + (f'\n...{m[-2500:]}' if len(m) > 300 else ''))
     sys.exit(failed)

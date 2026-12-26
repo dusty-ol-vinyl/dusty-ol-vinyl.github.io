@@ -46,6 +46,7 @@ async function refresh() {
     ui.setStatus(tracks.length ? '' : 'No music yet. Put some albums in this app’s folder in Dropbox, then check again.', !tracks.length);
     $('list-msg').textContent = `${tracks.length.toLocaleString()} tracks. Last checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
   } catch (e) {
+    checked ||= 1; // so coming back to the app tries again
     log(`listing failed: ${e.constructor.name}`); $('list-msg').textContent = `Could not check for new music: ${e.message}`;
     if (e instanceof SignInError) ui.note(`Dropbox sign-in problem: ${e.message}`); if (!tracks.length) ui.setStatus(`Could not read your music. ${e.message}`, true);
   } finally { busy = false; $('refresh').disabled = false; }
