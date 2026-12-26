@@ -7,7 +7,9 @@
 <meta name="robots" content="noindex,nofollow">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-title" content="Dusty Vinyl">
-<meta name="theme-color" content="#14181d">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f3ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161312" media="(prefers-color-scheme: dark)">
 <title>J's Dusty Ol' Vinyl</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/180.png">
@@ -16,69 +18,57 @@
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
-<header><h1>J's Dusty Ol' Vinyl</h1><span id="ver"></span></header>
+<div id="app">
+  <main id="stage"></main>
+  <button id="jump" type="button" aria-label="Jump to a letter" hidden></button>
+  <div id="dock" hidden>
+    <form id="ask" hidden><input id="q" type="search" placeholder="Song, album or artist" aria-label="Search your music" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search"></form>
+    <div id="mini" hidden></div>
+    <nav id="nav" aria-label="Main"></nav>
+  </div>
+  <section id="np" role="dialog" aria-label="Now playing" hidden></section>
 
-<section id="stopped" class="card warn" role="alert" hidden>
-  <h2>Playback stopped</h2>
-  <p id="stopped-text"></p>
-  <button id="stopped-ok" type="button">Dismiss</button>
-</section>
+  <section id="signin" class="page" hidden>
+    <h1 class="big">Connect your music</h1>
+    <ol>
+      <li><a id="auth-link" class="pill go" target="_blank" rel="noopener noreferrer">Open Dropbox</a></li>
+      <li>Tap Allow, then copy the code Dropbox shows you.</li>
+      <li>Come back here and paste it.</li>
+    </ol>
+    <label for="code">Code from Dropbox</label>
+    <input id="code" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <button id="code-go" class="pill" type="button">Connect</button>
+    <p id="signin-msg" role="status"></p>
+  </section>
 
-<section id="notices" aria-live="polite"></section>
-
-<section id="signin" class="card" hidden>
-  <h2>Connect Dropbox</h2>
-  <ol>
-    <li><a id="auth-link" class="button" target="_blank" rel="noopener noreferrer">Open Dropbox sign-in</a></li>
-    <li>Approve, then copy the code Dropbox shows.</li>
-    <li>Come back here and paste it.</li>
-  </ol>
-  <label for="code">Code from Dropbox</label>
-  <input id="code" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-  <button id="code-go" type="button">Finish sign-in</button>
-  <p id="signin-msg" role="status"></p>
-</section>
-
-<section id="app" hidden>
-  <fieldset class="card">
-    <legend>Track-change method</legend>
-    <label><input type="radio" name="method" value="loop"> Never reach the end</label>
-    <label><input type="radio" name="method" value="plain"> Plain</label>
-  </fieldset>
-
-  <div class="card">
-    <img id="cover" alt="" width="640" height="640" hidden>
-    <p id="now">Nothing playing</p>
-    <p id="now-sub" class="dim"></p>
-    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
-    <p class="dim"><span id="t-cur">0:00</span> / <span id="t-dur">0:00</span></p>
+  <section id="diag" class="page" role="dialog" aria-label="Diagnostics" hidden>
+    <h1 class="big">Diagnostics</h1>
+    <p class="dim">Version <span id="ver"></span>. For when something goes wrong.</p>
+    <p id="score"></p>
+    <p id="list-msg" class="dim" role="status"></p>
     <div class="row">
-      <button id="prev" type="button">Previous</button>
-      <button id="play" type="button">Play</button>
-      <button id="next" type="button">Next</button>
+      <button id="refresh" class="pill" type="button">Check for new music</button>
+      <button id="mix" class="pill" type="button">Play a mixed test set</button>
     </div>
-    <p id="score" class="dim"></p>
-  </div>
+    <fieldset>
+      <legend>How songs change</legend>
+      <label><input type="radio" name="method" value="loop"> Never reach the end</label>
+      <label><input type="radio" name="method" value="plain"> Plain</label>
+    </fieldset>
+    <h2>Log</h2>
+    <p class="dim">No song names, codes or links are recorded.</p>
+    <div class="row">
+      <button id="log-copy" class="pill" type="button">Copy log</button>
+      <button id="log-mark" class="pill" type="button">Mark this moment</button>
+      <button id="log-clear" class="pill" type="button">Clear</button>
+    </div>
+    <textarea id="log" readonly rows="12" aria-label="Log"></textarea>
+    <div class="row"><button id="signout" class="pill" type="button">Sign out of Dropbox</button></div>
+    <button id="diag-close" class="pill go" type="button">Close</button>
+  </section>
 
-  <div class="row">
-    <button id="mix" type="button">Play a mixed set</button>
-    <button id="refresh" type="button">Refresh list</button>
-  </div>
-  <p id="list-msg" class="dim" role="status"></p>
-  <ol id="list"></ol>
-</section>
-
-<section class="card">
-  <h2>Log</h2>
-  <p class="dim">No song names, codes or links are recorded.</p>
-  <div class="row">
-    <button id="log-copy" type="button">Copy log</button>
-    <button id="log-mark" type="button">Mark this moment</button>
-    <button id="log-clear" type="button">Clear</button>
-  </div>
-  <textarea id="log" readonly rows="10" aria-label="Log"></textarea>
-</section>
-<button id="signout" type="button" hidden>Sign out of Dropbox</button>
+  <div id="notices" aria-live="polite"></div>
+</div>
 <audio id="audio" preload="auto"></audio>
 </body>
 </html>

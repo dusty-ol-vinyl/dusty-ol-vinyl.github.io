@@ -30,16 +30,18 @@ export function buildTracks(entries) {
     const shown = (e.path_display || e.path_lower).split('/').slice(1, -1);
     const dirs = low.map((_, i) => folders.get('/' + low.slice(0, i + 1).join('/')) ?? shown[i]);
     const p = parseName(e.name);
+    // "Album/Disc 2" belongs to the album above it.
+    const part = dirs.length > 2 ? /^(?:cd|dis[ck])\s*(\d+)/i.exec(dirs[dirs.length - 1]) : null, deep = part ? dirs.length - 1 : dirs.length;
     const ext = e.name.split('.').pop().toLowerCase();
     tracks.push({
       id: e.id, size: e.size, ext, protected: ext === 'm4p',
-      title: p.title, disc: p.disc, track: p.track,
-      artist: p.artist || dirs[0] || 'Unknown Artist', album: dirs.length > 1 ? dirs[dirs.length - 1] : '',
-      dir: low.join('/'),
+      title: p.title, disc: p.disc ?? (part ? +part[1] : null), track: p.track,
+      artist: p.artist || dirs[0] || 'Unknown Artist', album: deep > 1 ? dirs[deep - 1] : '',
+      top: dirs[0] || 'Unknown Artist', dir: low.join('/'), adir: low.slice(0, deep).join('/'),
     });
   }
   const c = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-  return tracks.sort((a, b) => c.compare(a.dir, b.dir) || (a.disc ?? 1) - (b.disc ?? 1)
+  return tracks.sort((a, b) => c.compare(a.adir, b.adir) || (a.disc ?? 1) - (b.disc ?? 1)
     || (a.track ?? 9999) - (b.track ?? 9999) || c.compare(a.title, b.title));
 }
 

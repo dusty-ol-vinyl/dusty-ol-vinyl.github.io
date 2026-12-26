@@ -3,7 +3,10 @@
 A small personal music player: a static web app that streams your own files from a Dropbox app folder.
 Plain HTML, CSS and JavaScript, with no server, build step, third-party scripts or tracking.
 
-Status: a spike, to prove that playback continues on a locked iPhone.
+Version 0.1: browse by album or artist, search, shuffle, a queue, album covers, and playback on a locked iPhone.
+It follows the device's light or dark setting. The music list and small covers are kept on the device and cleared on sign-out.
+
+Press and hold a page heading to open the diagnostics page, which holds the playback log and test controls.
 
 - `docs/` is the whole app, as served by GitHub Pages.
 - `tests/` drives it in real browsers against a fake Dropbox with made-up music.

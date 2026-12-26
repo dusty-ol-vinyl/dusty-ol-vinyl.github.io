@@ -4,10 +4,10 @@ import { log } from './log.js';
 import { NetworkError } from './auth.js';
 import { readRange, readWhole, thumbnail } from './dropbox.js';
 import { standIn } from './standin.js';
+import { load, save } from './store.js';
 
 const WINDOW = 65536, MAX_PICTURE = 4e6, KEEP = 24;
 const MIXED = /^(compilations|various artists|unknown artist)$/i;
-export const WORDS = { folder: 'picture in the album folder', inside: 'picture inside the song', made: 'made for you' };
 
 // ---- reading a remote file a piece at a time ----
 export class Pieces {
@@ -145,16 +145,14 @@ async function finish(raw) {
 }
 
 export class Art {
-  constructor() { this.folders = new Map(); this.done = new Map(); this.busy = new Map(); this.made = new Map(); }
-  setFolders(folders) { this.folders = folders; this.done.clear(); }
+  constructor() { this.folders = new Map(); this.done = new Map(); this.busy = new Map(); this.made = new Map(); this.small = new Map(); this.line = []; this.running = 0; this.onCover = null; }
+  setFolders(folders) { this.folders = folders; this.done.clear(); this.small.clear(); }
 
   #folder(t) {
-    const own = this.folders.get(t.dir); if (own) return own;
-    const cut = t.dir.lastIndexOf('/'); // "Album/Disc 2" uses the album's picture
-    return cut > 0 && /^(cd|dis[ck])\s*\d/.test(t.dir.slice(cut + 1)) ? this.folders.get(t.dir.slice(0, cut)) ?? null : null;
+    return this.folders.get(t.dir) ?? this.folders.get(t.adir) ?? null; // "Album/Disc 2" can use the album's picture
   }
   // Songs of one album share a cover, except in folders that mix many albums.
-  #key(t) { return !t.album || /^unknown album$/i.test(t.album) || t.dir.split('/').some((d) => MIXED.test(d)) ? t.id : `album ${t.dir}`; }
+  #key(t) { return !t.album || /^unknown album$/i.test(t.album) || MIXED.test(t.top) ? t.id : `album ${t.adir}`; }
 
   // What is known right now, without waiting.
   ready(t) { return this.done.get(this.#key(t)) || this.done.get(t.id) || null; }
@@ -174,24 +172,54 @@ export class Art {
       }
     };
     const pic = this.#folder(t);
-    const art = (pic && await attempt('folder', () => this.#small(pic)))
+    const art = (pic && await attempt('folder', () => this.#copy(pic)))
       || await attempt('inside', async () => {
         const p = await pictureInside(new Pieces(t.size, (at, len) => readRange(t.id, at, len)));
         return p && new Blob([p.bytes], { type: p.type });
       });
-    if (art) return this.#keep(this.#key(t), art);
+    if (art) {
+      if (art.kind === 'inside' && this.#key(t) !== t.id) this.#found(t.adir, '', art.url);
+      return this.#keep(this.#key(t), art);
+    }
     const made = { kind: 'made', url: this.stand(t) };
     // After a lost connection the real cover may still exist, so look again next time.
     return lost ? made : this.#keep(t.id, made);
   }
   // Dropbox's own 640-pixel copy: some folder pictures are several megabytes.
-  async #small(pic) {
+  async #copy(pic) {
     try { return await thumbnail(pic.id); } catch (e) { if (e instanceof NetworkError || pic.size > MAX_PICTURE) throw e; return readWhole(pic.id); }
   }
   #keep(key, art) {
     this.done.delete(key); this.done.set(key, art);
     if (this.done.size > KEEP) this.done.delete(this.done.keys().next().value);
     return art;
+  }
+
+  // ---- covers for browsing ----
+  // Only pictures already in album folders are fetched while browsing. One found inside a song is
+  // remembered on this device, so its album shows it from then on.
+  #found(id, pic, url) { this.#remember(id, url); save('covers', id, { pic, url }); this.onCover?.(id, url); }
+  #remember(id, url) { this.small.delete(id); this.small.set(id, url); if (this.small.size > 240) this.small.delete(this.small.keys().next().value); }
+  hasPicture(al) { return Boolean(this.small.get(al.id) || this.#folder(al.tracks[0])); }
+  // A web address, null for "has none", or undefined for "could not tell this time".
+  async browse(al, wanted) {
+    if (this.small.has(al.id)) return this.small.get(al.id);
+    const pic = this.#folder(al.tracks[0]), kept = await load('covers', al.id);
+    if (kept && kept.pic === (pic?.id ?? '')) { this.#remember(al.id, kept.url); return kept.url; }
+    if (!pic) { this.#remember(al.id, null); return null; }
+    return new Promise((ok) => { this.line.push({ al, pic, wanted, ok }); this.#next(); });
+  }
+  // Newest request first, and none for covers that have already scrolled away.
+  async #next() {
+    if (this.running >= 5 || !this.line.length) return;
+    const { al, pic, wanted, ok } = this.line.pop();
+    if (this.small.has(al.id)) ok(this.small.get(al.id)); else if (!wanted()) ok(undefined);
+    else {
+      this.running++;
+      try { const url = await dataUrl(new Blob([await thumbnail(pic.id, 'w640h480')], { type: 'image/jpeg' })); this.#remember(al.id, url); save('covers', al.id, { pic: pic.id, url }); ok(url); } catch (e) { if (!(e instanceof NetworkError)) this.#remember(al.id, null); ok(undefined); }
+      this.running--;
+    }
+    this.#next();
   }
 
   // Made covers are drawn ahead, while the screen is on, for the albums coming up.

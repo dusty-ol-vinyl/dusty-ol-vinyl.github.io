@@ -23,15 +23,31 @@ async function rpc(path, body) {
   }
 }
 
-export async function listAll(onProgress) {
-  const entries = [];
-  let j = await rpc('files/list_folder', { path: '', recursive: true, limit: 2000 });
-  for (;;) {
-    entries.push(...j.entries);
-    onProgress?.(entries.length);
-    if (!j.has_more) return entries;
-    j = await rpc('files/list_folder/continue', { cursor: j.cursor });
+// Reads the whole folder once; after that, asks only for what changed since last time.
+export async function listing(before, onProgress) {
+  const slim = (e) => ({ '.tag': e['.tag'], id: e.id, name: e.name, path_lower: e.path_lower, path_display: e.path_display, size: e.size });
+  const read = async (items, j) => {
+    let changed = 0;
+    for (;;) {
+      for (const e of j.entries) {
+        changed++;
+        if (e['.tag'] === 'deleted') {
+          items.delete(e.path_lower);
+          for (const k of items.keys()) if (k.startsWith(`${e.path_lower}/`)) items.delete(k);
+        } else items.set(e.path_lower, slim(e));
+      }
+      onProgress?.(items.size);
+      if (!j.has_more) return { cursor: j.cursor, entries: [...items.values()], changed };
+      j = await rpc('files/list_folder/continue', { cursor: j.cursor });
+    }
+  };
+  if (before?.cursor) {
+    try { return await read(new Map(before.entries.map((e) => [e.path_lower, e])), await rpc('files/list_folder/continue', { cursor: before.cursor })); } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      log('starting the list again');
+    }
   }
+  return { ...await read(new Map(), await rpc('files/list_folder', { path: '', recursive: true, limit: 2000 })), changed: 1 };
 }
 
 // Files and pictures come from Dropbox's content host. The path is always a file ID, never a name.
@@ -54,6 +70,6 @@ async function content(path, arg, range) {
 }
 export const readRange = async (id, at, len) => new Uint8Array(await (await content('files/download', { path: id }, `bytes=${at}-${at + len - 1}`)).arrayBuffer());
 export const readWhole = (id) => content('files/download', { path: id });
-export const thumbnail = (id) => content('files/get_thumbnail_v2', { resource: { '.tag': 'path', path: id }, format: 'jpeg', size: 'w640h640', mode: 'strict' });
+export const thumbnail = (id, size = 'w640h640') => content('files/get_thumbnail_v2', { resource: { '.tag': 'path', path: id }, format: 'jpeg', size, mode: 'strict' });
 
 export const temporaryLink = async (id) => (await rpc('files/get_temporary_link', { path: id })).link;

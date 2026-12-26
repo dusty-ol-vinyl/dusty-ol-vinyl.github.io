@@ -62,7 +62,7 @@ class Fake:
             self.audio[f'id:f{n}'] = src
         self.refused_hosts, self.calls, self.media, self.reads = [], [], [], []
         self.expire, self.missing, self.no_thumb, self.token_n, self.valid = set(), set(), set(), 0, None
-        self.down, self.scope, self.challenge = False, 'account_info.read files.content.read files.metadata.read', None
+        self.reset = False; self.down, self.scope, self.challenge = False, 'account_info.read files.content.read files.metadata.read', None
         fake = self
 
         class H(socketserver.BaseRequestHandler):
@@ -130,7 +130,8 @@ class Fake:
         self.calls.append((time.time(), path, arg.get('path')))
         if path.startswith('/2/files/list_folder'):
             at = int(arg['cursor']) if 'cursor' in arg else 0
-            end = at + self.page
+            if self.reset and 'cursor' in arg: self.reset = False; return j({'error_summary': 'reset/'}, 409)
+            end = min(at + self.page, len(self.entries))
             return j({'entries': self.entries[at:end], 'cursor': str(end), 'has_more': end < len(self.entries)})
         if path == '/2/files/get_temporary_link':
             if arg['path'] in self.missing: return j({'error_summary': 'path/not_found/'}, 409)
