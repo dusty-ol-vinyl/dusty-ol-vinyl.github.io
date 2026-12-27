@@ -5,7 +5,7 @@ import { log } from './log.js';
 
 const ROW = 66;
 
-export function listScreens({ lists, mixes, screen, push, back, sheet, act, row, deeds, ok, pic, note, fetchFile }) {
+export function listScreens({ lists, mixes, screen, push, back, sheet, act, row, deeds, ok, pic, note, fetchFile, kept, neverPage }) {
   let files = [];
   const here = (p) => p.songs.filter((s) => s.t), askName = (now = '') => prompt('Playlist name', now)?.trim().slice(0, 100) || null;
   const badge = (n) => { const w = el('span', 'cov badge'); w.append(icon(n)); return w; };
@@ -16,13 +16,13 @@ export function listScreens({ lists, mixes, screen, push, back, sheet, act, row,
   function main() {
     const s = screen('lists', true), bar = el('div', 'deeds'), keep = el('div', 'keep'); s.sc.append(el('h1', 'big', 'Playlists'), bar, keep);
     bar.append(btn('pill', 'plus', 'New', () => { const n = askName(); const p = n && lists.create(n); if (p) push(page(p)); }, true), btn('pill', 'shuffle', 'Make a mix', mixSheet, true), btn('pill add', 'more', 'More for playlists', more));
-    s.list = new List(s.sc, [], (r) => (r.k ? el('h2', 'kind', r.k) : r.f ? tile(badge('lists'), r.f.name.replace(/\.[^.]+$/, ''), 'Playlist file. Tap to look inside', () => openFile(r.f)) : tile(cover(r.p), r.p.name, count(here(r.p).length, 'song'), () => push(page(r.p)))));
+    s.list = new List(s.sc, [], (r) => (r.k ? el('h2', 'kind', r.k) : r.sv ? tile(badge('save'), 'Saved on this device', kept.line(), () => push(kept.page())) : r.nv ? tile(badge('nope'), 'Never play', `${count(lists.never.songs.length, 'song')} to delete on the Mac`, () => push(neverPage())) : r.f ? tile(badge('lists'), r.f.name.replace(/\.[^.]+$/, ''), 'Playlist file. Tap to look inside', () => openFile(r.f)) : tile(cover(r.p), r.p.name, count(here(r.p).length, 'song'), () => push(page(r.p)))));
     s.draw = () => {
       keep.replaceChildren(); keep.hidden = !lists.uncopied;
       if (lists.uncopied) keep.append(el('p', '', 'Your favorites and playlists are only on this device. Save a copy so they can’t be lost.'), btn('pill', null, 'Save a copy', saveCopy, true));
-      s.list.set([{ p: lists.favorites, h: 92 }, ...lists.all.map((p) => ({ p, h: 92 })), ...(files.length ? [{ k: 'In your Dropbox', h: 48 }, ...files.map((f) => ({ f, h: 92 }))] : [])]);
+      s.list.set([{ p: lists.favorites, h: 92 }, ...(kept.saved.want.size ? [{ sv: true, h: 92 }] : []), ...(lists.never.songs.length ? [{ nv: true, h: 92 }] : []), ...lists.all.map((p) => ({ p, h: 92 })), ...(files.length ? [{ k: 'In your Dropbox', h: 48 }, ...files.map((f) => ({ f, h: 92 }))] : [])]);
     };
-    s.draw(); return s;
+    s.kept = s.draw; s.draw(); return s;
   }
   function more() {
     const s = sheet('Playlists'); act(s, 'Bring in playlists from a file', chooseFile); act(s, 'Save a copy of everything', saveCopy);
@@ -31,7 +31,7 @@ export function listScreens({ lists, mixes, screen, push, back, sheet, act, row,
 
   // ---- one playlist ----
   function page(p) {
-    const s = screen('plist', true), h = el('h1', 'big'), n = el('p', 'dim under'), bar = el('div'), hint = el('p', 'dim part'); let editing = false, all = false; s.sc.append(h, n, bar);
+    const s = screen('plist', true), h = el('h1', 'big'), n = el('p', 'dim under'), bar = el('div'), hint = el('p', 'dim part'); let editing = false, all = false, keep = null; s.sc.append(h, n, bar);
     s.list = new List(s.sc, [], (r) => {
       if (editing) return editRow(r.s);
       if (r.s.t) return row(r.s.t, playable(), { cover: true, from: { p, s: r.s } });
@@ -40,10 +40,12 @@ export function listScreens({ lists, mixes, screen, push, back, sheet, act, row,
     });
     s.sc.append(hint);
     const playable = () => here(p).map((x) => x.t);
+    s.kept = () => { const got = here(p).length, gone = p.songs.length - got; n.textContent = [`${count(got, 'song')}${gone ? `, and ${gone.toLocaleString()} not in your music` : ''}`, kept.word(playable())].filter(Boolean).join(' · '); if (bar.contains(keep)) keep.draw(); };
     s.draw = () => {
       if (p !== lists.favorites && !lists.all.includes(p)) return;
-      const got = here(p).length, gone = p.songs.length - got; h.textContent = p.name; n.textContent = `${count(got, 'song')}${gone ? `, and ${gone.toLocaleString()} not in your music` : ''}`;
-      if (editing) { bar.className = 'deeds'; bar.replaceChildren(btn('pill go', null, 'Done', () => { editing = false; s.draw(); }, true)); } else { bar.className = ''; bar.replaceChildren(deeds(playable(), btn('pill add', 'more', 'More for this playlist', menu))); }
+      const got = here(p).length, gone = p.songs.length - got; h.textContent = p.name;
+      if (editing) { bar.className = 'deeds'; bar.replaceChildren(btn('pill go', null, 'Done', () => { editing = false; s.draw(); }, true)); } else { bar.className = ''; keep = kept.button(p.name, playable); bar.replaceChildren(deeds(playable(), keep, btn('pill add', 'more', 'More for this playlist', menu))); }
+      s.kept();
       s.list.set((editing || all ? p.songs : p.songs.filter((x) => x.t)).map((x) => ({ s: x, h: ROW })));
       hint.replaceChildren(); hint.hidden = editing || (Boolean(p.songs.length) && !gone);
       if (!p.songs.length) hint.textContent = p === lists.favorites ? 'Tap the heart while a song plays, or ⋯ next to any song.' : 'Tap ⋯ next to a song, or + on an album, to add music here.';

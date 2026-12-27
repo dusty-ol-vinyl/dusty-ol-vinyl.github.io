@@ -9,7 +9,7 @@ $py -c 'import fake; fake.prepare()' || exit 1
 rc=0
 for b in ${@:-webkit chromium}; do
   pids=(); outs=()
-  for g in ${ONLY:-signin names browse looks big controls ten_loop ten_plain expired old_link bad offline stops back art locked_art covers faces songs playlists resume}; do
+  for g in ${ONLY:-signin names browse looks big controls ten_loop ten_plain expired old_link bad offline stops back art locked_art covers faces saved nope songs playlists resume}; do
     o=".work/$b-$g.txt"; outs+=("$o")
     perl -e 'alarm 100; exec @ARGV' $py run.py $b $g >"$o" 2>&1 & pids+=($!)
   done

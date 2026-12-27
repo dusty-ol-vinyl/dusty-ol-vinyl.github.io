@@ -8,6 +8,7 @@ import { load, save, wipe } from './store.js';
 import { readState, saveState, explain } from './stops.js';
 import { Player } from './player.js';
 import { Art } from './art.js';
+import { Saved } from './saved.js';
 import { Lists } from './lists.js';
 import { Mixes } from './mixes.js';
 import { decode } from './match.js';
@@ -22,12 +23,13 @@ onLog(() => { if (!$('diag').hidden) $('log').value = logText(); });
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 log(`opened ${VERSION}; ${standalone ? 'home-screen app' : 'browser tab'}; ${navigator.userAgent}`);
 
-const art = new Art();
-const player = new Player($('audio'), { onChange: () => { ui.paint(); score(); }, onNotice: (text) => ui.note(text), onQueue: (q) => save('list', 'queue', q), art });
+const art = new Art(), saved = new Saved(art); art.kept = (key) => saved.cover(key);
+const player = new Player($('audio'), { onChange: () => { ui.paint(); score(); }, onNotice: (text) => ui.note(text), onQueue: (q) => save('list', 'queue', q), art, saved });
 const lists = new Lists(), mixes = new Mixes();
-const ui = createUI({ player, art, lists, mixes, audio: $('audio'), fetchFile: readWhole, onRefresh: refresh, onDiagnostics: diagnostics });
+const ui = createUI({ player, art, lists, mixes, saved, audio: $('audio'), fetchFile: readWhole, onRefresh: refresh, onDiagnostics: diagnostics });
 
-lists.onTrouble = (text) => ui.note(text);
+lists.onTrouble = saved.onTrouble = (text) => ui.note(text);
+saved.onChange = () => ui.kept();
 
 // ---- explaining stops ----
 function showStop(s, reopened) {
@@ -40,7 +42,7 @@ function showStop(s, reopened) {
 function use(list) {
   const t0 = performance.now(); tracks = buildTracks(list.entries); art.setFolders(buildCovers(list.entries)); kept = list;
   const lib = buildLibrary(tracks), files = list.entries.filter((e) => e['.tag'] === 'file' && /^\/playlists\/[^/]+\.(m3u8?|json|csv|tsv|txt)$/.test(e.path_lower));
-  mixes.lib = lib; lists.resolve(tracks); ui.setLibrary(lib, files.filter((f) => f.name.toLowerCase() !== 'genres.json')); genres(files.find((f) => f.name.toLowerCase() === 'genres.json')); pickUp();
+  mixes.lib = lib; lists.resolve(tracks); saved.setTracks(tracks); ui.setLibrary(lib, files.filter((f) => f.name.toLowerCase() !== 'genres.json')); genres(files.find((f) => f.name.toLowerCase() === 'genres.json')); pickUp();
   log(`showing ${tracks.length} tracks after ${Math.round(performance.now() - t0)} ms`);
 }
 // An optional list of each artist's genres, fetched again only when it changes.
@@ -94,7 +96,7 @@ $('log-clear').onclick = clearLog;
 // ---- sign-in ----
 async function screens() {
   const yes = signedIn(); $('signin').hidden = yes; $('signout').hidden = !yes;
-  if (yes) { ui.start(); await lists.open(); const list = await load('list', 'dropbox'); if (list?.entries?.length) use(list); return refresh(); }
+  if (yes) { ui.start(); await lists.open(); await saved.open(); const list = await load('list', 'dropbox'); if (list?.entries?.length) use(list); return refresh(); }
   if (!APP_KEY) { $('auth-link').hidden = true; $('signin-msg').textContent = 'No Dropbox app key has been set yet.'; return undefined; }
   $('auth-link').href = await signInUrl(); return undefined;
 }
@@ -104,9 +106,9 @@ $('code-go').onclick = async () => {
   try { await finishSignIn($('code').value); $('code').value = ''; $('signin-msg').textContent = ''; await screens(); } catch (e) { log(`sign-in failed: ${e.constructor.name}`); $('signin-msg').textContent = e.message; } finally { $('code-go').disabled = false; }
 };
 $('signout').onclick = async () => {
-  if (!confirm('Sign out of Dropbox on this device? Your favorites and playlists stay here.')) return;
+  if (!confirm('Sign out of Dropbox on this device? Your favorites and playlists stay here. Music saved on this device is removed.')) return;
   if (player.want) player.pause();
-  await signOut(); await wipe(); localStorage.removeItem('vinyl.state'); location.reload();
+  await signOut(); await wipe(); saved.clear(); localStorage.removeItem('vinyl.state'); location.reload();
 };
 
 addEventListener('pagehide', () => log('page hidden for good or suspended'));
@@ -123,5 +125,10 @@ document.addEventListener('visibilitychange', () => {
 });
 showStop(before, true);
 if (before) saveState({ ...before, want: false, phase: 'paused' }); // explained once
-navigator.storage?.persist?.().catch(() => {}); // asks for favorites and playlists not to be cleared when space runs low
+navigator.storage?.persist?.().catch(() => {}); // asks for favorites, playlists and saved music not to be cleared when space runs low
+// Keeps the app's own files on the device, so it opens without a connection. The address is fixed, never built from anything read.
+try {
+  const where = window.trustedTypes ? trustedTypes.createPolicy('vinyl-worker', { createScriptURL: () => 'sw.js' }).createScriptURL('') : 'sw.js';
+  navigator.serviceWorker?.register(where).then(() => log('offline copy of the app: on'), (e) => log(`offline copy of the app: failed (${e.name})`));
+} catch (e) { log(`offline copy of the app: failed (${e.name})`); }
 screens();

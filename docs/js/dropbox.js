@@ -51,13 +51,13 @@ export async function listing(before, onProgress) {
 }
 
 // Files and pictures come from Dropbox's content host. The path is always a file ID, never a name.
-async function content(path, arg, range) {
+async function content(path, arg, range, wait = 20000) {
   for (let attempt = 0; ; attempt++) {
     const token = await accessToken(attempt === 1);
     let r;
     try {
       r = await fetch(`https://content.dropboxapi.com/2/${path}`, {
-        method: 'POST', signal: AbortSignal.timeout(20000),
+        method: 'POST', signal: AbortSignal.timeout(wait),
         headers: { Authorization: `Bearer ${token}`, 'Dropbox-API-Arg': JSON.stringify(arg), ...(range && { Range: range }) },
       });
     } catch { throw new NetworkError('No connection to Dropbox.'); }
@@ -70,6 +70,8 @@ async function content(path, arg, range) {
 }
 export const readRange = async (id, at, len) => new Uint8Array(await (await content('files/download', { path: id }, `bytes=${at}-${at + len - 1}`)).arrayBuffer());
 export const readWhole = (id) => content('files/download', { path: id });
+// A whole song, to keep on the device: large files on a slow connection need longer.
+export const readSong = (id) => content('files/download', { path: id }, null, 900e3);
 export const thumbnail = (id, size = 'w640h640') => content('files/get_thumbnail_v2', { resource: { '.tag': 'path', path: id }, format: 'jpeg', size, mode: 'strict' });
 
 export const temporaryLink = async (id) => (await rpc('files/get_temporary_link', { path: id })).link;

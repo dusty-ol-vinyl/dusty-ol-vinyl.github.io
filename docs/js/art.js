@@ -9,6 +9,8 @@ import { load, save } from './store.js';
 const WINDOW = 65536, MAX_PICTURE = 4e6, KEEP = 24;
 const GLANCE = 16384, LOOKS = 3; // while browsing: smaller pieces, and at most this many songs of an album
 const MIXED = /^(compilations|various artists|unknown artist)$/i;
+// Songs of one album share a cover, except in folders that mix many albums.
+export const coverKey = (t) => (!t.album || /^unknown album$/i.test(t.album) || MIXED.test(t.top) ? t.id : `album ${t.adir}`);
 
 // ---- reading a remote file a piece at a time ----
 export class Pieces {
@@ -146,14 +148,13 @@ async function finish(raw, most = 640, plain = 4e5) {
 }
 
 export class Art {
-  constructor() { this.folders = new Map(); this.done = new Map(); this.busy = new Map(); this.made = new Map(); this.small = new Map(); this.line = []; this.running = 0; this.onCover = null; }
+  constructor() { this.folders = new Map(); this.done = new Map(); this.busy = new Map(); this.made = new Map(); this.small = new Map(); this.line = []; this.running = 0; this.onCover = null; this.kept = null; } // kept: finds the cover saved with a song
   setFolders(folders) { this.folders = folders; this.done.clear(); this.small.clear(); }
 
   #folder(t) {
     return this.folders.get(t.dir) ?? this.folders.get(t.adir) ?? null; // "Album/Disc 2" can use the album's picture
   }
-  // Songs of one album share a cover, except in folders that mix many albums.
-  #key(t) { return !t.album || /^unknown album$/i.test(t.album) || MIXED.test(t.top) ? t.id : `album ${t.adir}`; }
+  #key(t) { return coverKey(t); }
 
   // What is known right now, without waiting.
   ready(t) { return this.done.get(this.#key(t)) || this.done.get(t.id) || null; }
@@ -166,6 +167,8 @@ export class Art {
 
   async #find(t) {
     let lost = false;
+    const saved = async () => { const url = await this.kept?.(this.#key(t)); return url ? this.#keep(this.#key(t), { kind: 'saved', url }) : null; };
+    if (!navigator.onLine) { const a = await saved(); if (a) return a; }
     const attempt = async (kind, f) => {
       try { const blob = await f(); return blob && { kind, url: await finish(blob) }; } catch (e) {
         if (e instanceof NetworkError) lost = true;
@@ -182,6 +185,7 @@ export class Art {
       if (art.kind === 'inside' && this.#key(t) !== t.id) this.#found(t.adir, '', art.url);
       return this.#keep(this.#key(t), art);
     }
+    if (lost) { const a = await saved(); if (a) return a; }
     const made = { kind: 'made', url: this.stand(t) };
     // After a lost connection the real cover may still exist, so look again next time.
     return lost ? made : this.#keep(t.id, made);
@@ -212,6 +216,7 @@ export class Art {
     if (this.small.has(al.id)) return this.small.get(al.id);
     const pic = this.#folder(al.tracks[0]), kept = await load('covers', al.id);
     if (kept && kept.pic === (pic?.id ?? '') && (kept.url || kept.n === al.tracks.length)) { this.#remember(al.id, kept.url); return kept.url; }
+    if (!navigator.onLine) { const url = await this.kept?.(`album ${al.id}`); if (url) { this.#remember(al.id, url); return url; } }
     if (!pic && !this.#samples(al).length) { this.#remember(al.id, null); return null; }
     return new Promise((ok) => { this.line.push({ id: al.id, pic, n: al.tracks.length, px: 480, rest: () => this.#within(al), wanted, ok }); this.#next(); });
   }

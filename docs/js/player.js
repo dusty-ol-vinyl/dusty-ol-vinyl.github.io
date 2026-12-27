@@ -8,8 +8,8 @@ const LINK_MAX_AGE = 3.5 * 3600e3; // Dropbox links last about 4 hours
 const MAX_SKIPS = 5;
 
 export class Player {
-  constructor(audio, { onChange, onNotice, onQueue, art }) {
-    this.audio = audio; this.art = art; this.onChange = onChange; this.onNotice = onNotice; this.onQueue = onQueue;
+  constructor(audio, { onChange, onNotice, onQueue, art, saved }) {
+    this.audio = audio; this.art = art; this.saved = saved; this.told = false; this.onChange = onChange; this.onNotice = onNotice; this.onQueue = onQueue;
     this.queue = []; this.order = null; this.i = -1; this.method = 'loop';
     this.want = false; this.phase = 'idle'; this.gen = 0;
     this.last = 0; this.moving = false; this.retriedAt = null; this.skips = 0;
@@ -32,7 +32,7 @@ export class Player {
     on('error', () => { if (audio.error && this.want) { log(`media error ${audio.error.code} on ${this.#tag()}`); this.#recover('error'); } });
     on('waiting', () => log(`waiting at ${this.last.toFixed(1)}s`));
     on('stalled', () => log(`stalled at ${this.last.toFixed(1)}s`));
-    addEventListener('online', () => { log('online'); if (this.want && this.phase === 'network') this.#recover('online'); });
+    addEventListener('online', () => { log('online'); this.told = false; if (this.want && this.phase === 'network') this.#recover('online'); });
     addEventListener('offline', () => log('offline'));
     // Extra help only: nothing depends on this running in the background.
     setInterval(() => this.#watchdog(), 5000);
@@ -52,6 +52,7 @@ export class Player {
   // order: the unshuffled list, when the queue is a shuffled one.
   playFrom(queue, i, order = null) {
     this.queue = queue.slice(); this.order = order; this.finished = this.finishedHidden = 0; this.skips = 0; this.dead.clear(); this.pictured.clear();
+    for (const [id, l] of this.links) if (l.local) { this.links.delete(id); this.saved.forget(id); }
     this.#keep(); this.#unlock(); this.#go(i, 'tap'); this.art.prepare(queue.slice(i));
   }
   // Puts back last time's queue without starting it.
@@ -65,7 +66,7 @@ export class Player {
     this.#state('loading'); this.#start();
   }
   pause() { this.want = false; this.audio.pause(); log('paused by you'); this.#state('paused'); }
-  next() { if (this.i + 1 < this.queue.length) this.#go(this.i + 1, 'next'); }
+  next() { const n = this.#after(); if (n < this.queue.length) this.#go(n, 'next'); }
   prev() { if (this.audio.currentTime > 3 || this.i <= 0) this.seek(0); else this.#go(this.i - 1, 'previous'); }
   seek(t) {
     if (!Number.isFinite(t) || !this.audio.duration) return;
@@ -89,21 +90,35 @@ export class Player {
   #unlock() { if (!this.unlocked) { this.unlocked = true; this.audio.load(); } }
 
   // ---- links ----
-  #ready(t) { const l = this.links.get(t.id); return l && Date.now() - l.at < LINK_MAX_AGE ? l.url : null; }
+  // A saved song's address is on this device and does not run out.
+  #ready(t) { const l = this.links.get(t.id); return l && (l.local ? this.saved.has(t.id) : Date.now() - l.at < LINK_MAX_AGE) ? l.url : null; }
+  #here(t) { return Boolean(t && this.saved?.has(t.id)); }
+  // The song after this one. With no connection at all, the next one that is saved on this device.
+  #after(from = this.i) {
+    if (navigator.onLine || !this.saved || this.#here(this.queue[from + 1])) return from + 1;
+    const k = this.queue.findIndex((t, n) => n > from && this.#here(t));
+    return k < 0 ? from + 1 : k;
+  }
   #link(t, fresh = false) {
     if (!fresh && this.#ready(t)) return Promise.resolve(this.#ready(t));
     if (this.pending.has(t.id)) return this.pending.get(t.id);
-    const p = temporaryLink(t.id).then((url) => { this.links.set(t.id, { url, at: Date.now() }); return url; })
-      .finally(() => this.pending.delete(t.id));
+    const p = (async () => {
+      if (this.#here(t)) {
+        if (fresh) this.saved.forget(t.id); // the old address failed
+        const url = await this.saved.url(t.id); if (url) { this.links.set(t.id, { url, local: true, at: Date.now() }); return url; }
+      }
+      const url = await temporaryLink(t.id); this.links.set(t.id, { url, at: Date.now() }); return url;
+    })().finally(() => this.pending.delete(t.id));
     this.pending.set(t.id, p);
     return p;
   }
   // Two ahead, so that skipping a bad track doesn't need a network call either.
   #prefetch() {
-    for (const at of [this.i + 1, this.i + 2]) {
-      const n = this.queue[at];
+    const one = this.#after();
+    for (const at of [one, this.#after(one)]) {
+      const n = this.queue[at], held = Date.now() < this.nextTry && !this.#here(n);
       if (n && !this.pictured.has(n.id) && Date.now() >= this.nextTry) { this.pictured.add(n.id); this.art.get(n); } // once each; the current track asks again
-      if (!n || this.#ready(n) || this.pending.has(n.id) || this.dead.has(n.id) || Date.now() < this.nextTry) continue;
+      if (!n || this.#ready(n) || this.pending.has(n.id) || this.dead.has(n.id) || held) continue;
       this.#link(n).then(() => log(`link ready ${this.#tag(at)}`), (e) => {
         if (e instanceof NetworkError) this.nextTry = Date.now() + 15e3; else this.dead.add(n.id);
         log(`link failed ${this.#tag(at)}: ${e.constructor.name}`);
@@ -145,12 +160,12 @@ export class Player {
     this.finished++; if (document.hidden) this.finishedHidden++;
     this.skips = 0; this.endedAt = Date.now();
     log(`finished ${this.#tag()} by ${how} at ${this.last.toFixed(1)}s; ${this.finished} in a row`);
-    if (this.i + 1 >= this.queue.length) return this.#finish();
-    const url = this.#ready(this.queue[this.i + 1]);
+    const n = this.#after(); if (n >= this.queue.length) return this.#finish();
+    const url = this.#ready(this.queue[n]);
     // Pausing, unlike ending, is reported to keep the iOS audio session open.
     if (how !== 'ended') this.audio.pause();
     if (!url) log('NEXT LINK NOT READY');
-    this.#go(this.i + 1, how);
+    this.#go(n, how);
   }
   #finish() { this.want = false; this.audio.pause(); log('end of list'); this.#state('finished'); }
 
@@ -214,9 +229,15 @@ export class Player {
   }
   #linkFailed(e) {
     log(`link failed: ${e.constructor.name}`);
-    if (e instanceof NetworkError) this.#network();
+    if (e instanceof NetworkError) { if (!this.#savedOnly()) this.#network(); }
     else if (e instanceof SignInError) { this.want = false; this.#state('signin'); this.onNotice(`Dropbox sign-in problem: ${e.message}`); }
     else this.#skip('Dropbox could not find or open it');
+  }
+  // With no connection at all, a song that is not on this device gives way to the next one that is.
+  #savedOnly() {
+    const n = this.#after(); if (navigator.onLine || !this.#here(this.queue[n])) return false;
+    if (!this.told) { this.told = true; this.onNotice('No connection: playing only the songs saved on this device.'); }
+    log(`no connection: on to saved ${this.#tag(n)}`); this.#go(n, 'saved only'); return true;
   }
   #network() {
     if (this.phase !== 'network') this.onNotice('Connection lost. Playback will try again when it returns.');

@@ -21,7 +21,8 @@ class T:
 
     def open(self):
         self.page = self.ctx.new_page()
-        self.page.on('console', lambda m: self.errors.append(m.text) if m.type == 'error' else None)
+        # The test certificate is not trusted, and a browser may refuse to keep the app's offline copy because of it.
+        self.page.on('console', lambda m: self.errors.append(m.text) if m.type == 'error' and 'certificate' not in m.text else None)
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
         self.page.goto(URL)
 
@@ -302,6 +303,51 @@ def faces(b):
     assert not t.errors, t.errors
 
 
+def saved(b):
+    """An album saved on the device plays with no connection at all, the app opens without one, and removing it frees the space."""
+    docs = WORK.parent.parent / 'docs'; listed = set(re.findall(r"'([^']+\.(?:html|css|webmanifest|png))'", (docs / 'sw.js').read_text())) | {f'js/{n}.js' for n in re.search(r"\.\.\.\[([^\]]+)\]\.map", (docs / 'sw.js').read_text())[1].replace("'", '').replace(' ', '').split(',')}
+    real = {str(f.relative_to(docs)) for f in docs.rglob('*') if f.is_file() and f.name not in ('sw.js', '.DS_Store')}; assert listed == real, f'sw.js lists {sorted(listed ^ real)} differently from docs/'
+    t = T(b, TEN + [('Band/Album/folder.jpg', 'red.jpg'), ('Other/Two/01 Aaa.mp3', 'long.mp3')]).ready(); p = t.page
+    p.locator('.albums .al').first.click(); assert t.text('.album .meta .dim') == '12 songs'; p.click('.album .dl'); t.until("/· Saved on this device$/.test(document.querySelector('.album .meta .dim').textContent)", 30000)
+    whole = [r for r in t.fake.reads if r[1] == 'whole']; assert len(whole) == 12, whole; assert p.locator('.album .line.here').count() >= 5; assert p.get_attribute('.album .dl', 'aria-pressed') == 'true'
+    p.click('[data-t=lists]'); assert '12 songs' in t.text('.lists .alrow >> nth=1'), t.text('.lists')
+    end = time.time() + 20
+    while not (kept := p.evaluate("Boolean(navigator.serviceWorker && navigator.serviceWorker.controller)")) and time.time() < end: p.wait_for_timeout(200)
+    assert kept or sys.argv[1] == 'webkit', "the app's offline copy never took over\n" + t.log()
+    # No connection of any kind: the app still opens, and the saved album plays from the device.
+    t.ctx.set_offline(True); m = len(t.fake.media)
+    if kept: p.reload(); t.until("document.querySelector('.albums .al')", 10000)
+    else: print('    this browser would not keep the offline copy under the test certificate; opening without a connection was not tested')
+    assert not p.evaluate('navigator.onLine')
+    t.play(); t.wait_log('finished #3', secs=40); assert len(t.fake.media) == m, 'asked Dropbox for a saved song'; assert 'cover #1 mp3: saved' in t.log(), t.log()
+    assert p.evaluate("document.getElementById('audio').src").startswith('blob:')
+    # A song that is not on the device gives way to the next one that is.
+    p.click('[data-t=songs]'); p.locator('.songs .tr').first.click(); t.until("/only the songs saved/.test(document.getElementById('notices').textContent)"); t.wait_log('saved only')
+    t.until("document.querySelector('#mini .cap b').textContent === 'Song 1'"); p.locator('#mini .pp').click()
+    # Back on a connection: remove it again.
+    t.ctx.set_offline(False); p.click('[data-t=lists]'); p.locator('.lists .alrow', has_text='Saved on this device').click(); assert p.locator('.kept .line').count() == 12
+    p.on('dialog', lambda d: d.accept()); p.locator('#notices button').first.click(); p.click('.kept .add'); p.locator('.act', has_text='Remove all').click(); t.until("!document.querySelector('.kept .line')")
+    assert p.evaluate("new Promise((ok) => { const r = indexedDB.open('vinyl'); r.onsuccess = () => { const q = r.result.transaction('saved').objectStore('saved').getAllKeys(); q.onsuccess = () => ok(q.result.filter((k) => !k.startsWith('cover ')).length); }; })") == 0
+    errs = [e for e in t.errors if 'ERR_INTERNET_DISCONNECTED' not in e and 'Failed to load resource' not in e]; assert not errs, errs
+
+
+def nope(b):
+    """Thumbs down: one tap leaves a song out for the day, two mark it never play, and both are skipped by anything that plays by itself."""
+    t = T(b, [(f'Band/Album/{n:02} Song {n}.mp3', 'long.mp3') for n in range(1, 6)]).ready(); p = t.page; now = "document.querySelector('#mini .cap b').textContent"
+    t.play(); p.click('#mini .open'); assert t.text('#np .nope') == 'Not now'
+    p.click('#np .nope'); assert t.text('#np .nope') == 'Not today'; t.until("document.querySelector('#np h1').textContent === 'Song 2'", 6000)      # one tap: moves on by itself
+    p.click('#np .nope'); p.click('#np .nope'); assert t.text('#np .nope') == 'Never'; t.until("document.querySelector('#np h1').textContent === 'Song 3'", 6000)  # two taps
+    p.click('#np .nope'); p.click('#np .nope'); p.click('#np .nope'); assert t.text('#np .nope') == 'Not now'; p.wait_for_timeout(3000); assert t.text('#np h1') == 'Song 3'   # a third tap takes it back
+    p.click('#np .hide'); assert p.evaluate("[...document.querySelectorAll('.album .line.out')].map((d) => d.querySelector('.tt b').textContent)") == ['Song 1', 'Song 2']
+    p.click('[data-t=lists]'); assert 'Never play' in t.text('.lists') and '1 song to delete' in t.text('.lists'), t.text('.lists')
+    # It survives closing the app, and Play starts after the songs that are left out.
+    p.reload(); t.until("document.querySelector('.albums .al')"); p.locator('.albums .al').first.click(); p.locator('.album .pill.go').click(); t.until(f"{now} === 'Song 3'")
+    p.locator('.album .tr').nth(1).click(); t.until(f"{now} === 'Song 2'")                                                                                 # tapped directly, it still plays
+    copy = json.loads(p.evaluate("import('/js/lists.js').then(async (m) => { const l = new m.Lists(); await l.open(); return l.neverText(); })")); assert [s['path'] for s in copy['never']] == ['/band/album/02 song 2.mp3'], copy
+    p.locator('.album .line', has_text='Song 2').locator('.more').click(); p.locator('.act', has_text='Allow this song again').click(); p.click('[data-t=lists]'); t.until("!/Never play/.test(document.querySelector('.lists').textContent)")
+    assert not t.errors, t.errors
+
+
 def songs(b):
     t = T(b, [('The B/One/01 The Apple.mp3', 'a.mp3'), ('C/Two/01 (Zebra).mp3', 'a.mp3'), ('C/Two/02 Élan.mp3', 'a.mp3'), ('D/Three/01 99 Reds.mp3', 'a.mp3'), ('D/Three/02 banana.mp3', 'a.mp3')]).ready(); p = t.page
     p.click('[data-t=songs]'); assert p.locator('.songs .tt b').all_inner_texts() == ['99 Reds', 'The Apple', 'banana', 'Élan', '(Zebra)']; assert 'The B · One' in t.text('.songs') and t.text('#jump') == '#'
@@ -409,7 +455,7 @@ def looks(b):
 if __name__ == '__main__':
     prepare(); failed = 0
     with sync_playwright() as pw:
-        b = lambda: pw.webkit.launch() if sys.argv[1] == 'webkit' else pw.chromium.launch(args=['--mute-audio', '--autoplay-policy=user-gesture-required'] + (['--no-sandbox', '--single-process'] if os.environ.get('ONE_PROCESS') else []))
+        b = lambda: pw.webkit.launch() if sys.argv[1] == 'webkit' else pw.chromium.launch(args=['--mute-audio', '--autoplay-policy=user-gesture-required', '--ignore-certificate-errors'] + (['--no-sandbox', '--single-process'] if os.environ.get('ONE_PROCESS') else []))
         for n in sys.argv[2:]:
             t0 = time.time()
             try: globals()[n](b); print(f'ok   {sys.argv[1]} {n} {time.time() - t0:.0f}s')

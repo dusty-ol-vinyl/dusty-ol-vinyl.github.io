@@ -1,40 +1,63 @@
-// Favorites and playlists. They live only on this device, so every change is saved at once and failures are shown.
+// Favorites, playlists and the songs marked "never play". They live only on this device, so every change is saved at once and failures are shown.
+// "Not in the mood" is lighter: it lasts the rest of the day and is not part of any copy.
 import { log } from './log.js';
 import { keptLists, keepList, dropList } from './store.js';
 import { Matcher } from './match.js';
 
-const FAV = 'favorites', CHANGED = 'vinyl.lists.changed', COPIED = 'vinyl.lists.copied';
+const FAV = 'favorites', NEVER = 'never', MOOD = 'vinyl.mood', REST = 18 * 3600e3, CHANGED = 'vinyl.lists.changed', COPIED = 'vinyl.lists.copied';
 const slim = (s) => ({ ...(s.id && { id: s.id }), path: s.path, artist: s.artist, album: s.album, title: s.title });
 const entry = (t) => ({ ...slim(t), t });
 const read = (k) => { try { return Number(localStorage.getItem(k)) || 0; } catch { return 0; } };
 const mark = (k) => { try { localStorage.setItem(k, Date.now()); } catch { /* storage blocked */ } };
 
 export class Lists {
-  constructor() { this.favorites = { id: FAV, name: 'Favorites', made: 0, songs: [] }; this.all = []; this.liked = new Set(); this.ready = false; this.find = null; this.onChange = null; this.onTrouble = null; }
+  constructor() { this.favorites = { id: FAV, name: 'Favorites', made: 0, songs: [] }; this.all = []; this.liked = new Set(); this.never = { id: NEVER, name: 'Never play', made: 0, songs: [] }; this.banned = new Set(); this.ready = false;
+    try { this.resting = new Map(JSON.parse(localStorage.getItem(MOOD)) || []); } catch { this.resting = new Map(); } this.find = null; this.onChange = null; this.onTrouble = null; }
 
   async open() {
     try {
-      for (const p of await keptLists()) if (p.id === FAV) this.favorites = p; else this.all.push(p);
+      for (const p of await keptLists()) if (p.id === FAV) this.favorites = p; else if (p.id === NEVER) this.never = p; else this.all.push(p);
       this.ready = true; this.#sort(); log(`lists: ${this.all.length} playlists, ${this.favorites.songs.length} favorites`);
     } catch (e) { log(`lists could not be opened (${e.name})`); this.onTrouble?.('Your favorites and playlists could not be opened. They have not been changed. Close other copies of this app, then open it again.'); }
   }
   #sort() { const c = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }); this.all.sort((a, b) => c.compare(a.name, b.name)); }
-  get(id) { return id === FAV ? this.favorites : this.all.find((p) => p.id === id); }
+  get(id) { return id === FAV ? this.favorites : id === NEVER ? this.never : this.all.find((p) => p.id === id); }
 
   // Points every saved song at the file it stands for now. Nothing is dropped if a file is missing.
   resolve(tracks) {
     this.find = new Matcher(tracks); const lost = [];
-    for (const p of [this.favorites, ...this.all]) for (const s of p.songs) { s.t = (s.id && this.find.id.get(s.id)) || null; if (!s.t) lost.push([p, s]); }
+    for (const p of [this.favorites, this.never, ...this.all]) for (const s of p.songs) { s.t = (s.id && this.find.id.get(s.id)) || null; if (!s.t) lost.push([p, s]); }
     this.#like();
     if (!lost.length || !tracks.length) return;
     setTimeout(() => { // slower, so only for those, and after the screen has been drawn
       const touched = new Set();
       for (const [p, s] of lost) { const t = this.find.find(s, Boolean(s.id)); if (t) { Object.assign(s, entry(t)); touched.add(p); } }
+      // A never-play song whose file has gone has been deleted, which was the point of listing it.
+      if (this.never.songs.some((s) => !s.t)) { this.never.songs = this.never.songs.filter((s) => s.t); touched.add(this.never); }
       for (const p of touched) this.#save(p, false);
       if (touched.size) { this.#like(); this.onChange?.(); }
     }, 400);
   }
-  #like() { this.liked = new Set(this.favorites.songs.map((s) => s.t?.id).filter(Boolean)); }
+  #like() { this.liked = new Set(this.favorites.songs.map((s) => s.t?.id).filter(Boolean)); this.banned = new Set(this.never.songs.map((s) => s.t?.id).filter(Boolean)); }
+
+  // ---- songs to leave out ----
+  // 2: never play. 1: not in the mood, for the rest of the day. 0: plays as usual.
+  level(id) {
+    if (this.banned.has(id)) return 2;
+    const until = this.resting.get(id); if (!until) return 0;
+    if (until > Date.now()) return 1;
+    this.resting.delete(id); return 0;
+  }
+  // Left out of anything that plays by itself. A song tapped directly still plays.
+  out(id) { return this.level(id) > 0; }
+  rate(t, level) {
+    if (!this.#open()) return;
+    if (level === 1) this.resting.set(t.id, Date.now() + REST); else this.resting.delete(t.id);
+    try { localStorage.setItem(MOOD, JSON.stringify([...this.resting])); } catch { /* storage blocked */ }
+    const n = this.never, had = this.banned.has(t.id);
+    if ((level === 2) === had) { this.onChange?.(); return; }
+    n.songs = had ? n.songs.filter((s) => s.t?.id !== t.id) : [entry(t), ...n.songs]; this.#save(n);
+  }
 
   async #save(p, mine = true) {
     if (mine) { mark(CHANGED); this.#like(); this.onChange?.(); }
@@ -67,5 +90,7 @@ export class Lists {
   get empty() { return !this.all.length && !this.favorites.songs.length; }
   get uncopied() { return !this.empty && read(CHANGED) > read(COPIED); }
   copied() { mark(COPIED); this.onChange?.(); }
-  text() { const list = (p) => p.songs.map(slim); return JSON.stringify({ app: 'music-player', version: 1, favorites: list(this.favorites), playlists: this.all.map((p) => ({ name: p.name, songs: list(p) })) }, null, 1); }
+  text() { const list = (p) => p.songs.map(slim); return JSON.stringify({ app: 'music-player', version: 1, favorites: list(this.favorites), playlists: this.all.map((p) => ({ name: p.name, songs: list(p) })), never: list(this.never) }, null, 1); }
+  // Only the never-play list, for the Mac tool that removes those files.
+  neverText() { return JSON.stringify({ app: 'music-player', version: 1, never: this.never.songs.map(slim) }, null, 1); }
 }
