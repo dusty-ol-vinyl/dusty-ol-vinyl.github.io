@@ -9,7 +9,7 @@ export function buildLibrary(tracks) {
   for (const t of tracks) {
     const who = t.top.toLowerCase();
     let a = artists.get(who);
-    if (!a) { const key = sortKey(t.top); artists.set(who, a = { id: who, name: t.top, key, letter: letter(key), albums: [], f: fold(t.top) }); }
+    if (!a) { const key = sortKey(t.top); artists.set(who, a = { id: who, dir: t.adir.split('/')[0], name: t.top, key, letter: letter(key), albums: [], f: fold(t.top) }); }
     let al = albums.get(t.adir);
     if (!al) { al = { id: t.adir, title: t.album || 'Other songs', artist: a.name, a, tracks: [] }; al.f = fold(al.title); al.hay = `${al.f} ${a.f}`; albums.set(t.adir, al); a.albums.push(al); }
     al.tracks.push(t); t.al = al;

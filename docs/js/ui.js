@@ -24,7 +24,19 @@ export function createUI({ player, art, lists, mixes, audio, fetchFile, onRefres
       });
     }
   }
-  const missed = () => { if (!document.hidden) for (const w of document.querySelectorAll('.cov[data-al]')) if (!w.querySelector('img') && art.small.get(w.al.id) === undefined) fetchInto(w, w.al, 0); };
+  // An artist's picture, or the first letter of the name until one is found.
+  function portrait(a, tries = 0, w = el('span', 'cov face')) {
+    w.a = a; if (!w.firstChild) w.append(el('span', 'ini', [...a.key][0]?.toUpperCase() ?? '#'));
+    art.artist(a, () => w.isConnected).then((url) => {
+      if (url) show(w, url); else if (url === undefined && tries < 4) setTimeout(() => { if (w.isConnected && !document.hidden) portrait(a, tries + 1, w); }, 2000 * 2 ** tries);
+    });
+    return w;
+  }
+  const missed = () => {
+    if (document.hidden) return;
+    for (const w of document.querySelectorAll('.cov[data-al]')) if (!w.querySelector('img') && art.small.get(w.al.id) === undefined) fetchInto(w, w.al, 0);
+    for (const w of document.querySelectorAll('.face')) if (!w.querySelector('img')) portrait(w.a, 0, w);
+  };
   addEventListener('online', missed); document.addEventListener('visibilitychange', missed);
   art.onCover = (id, url) => { for (const w of document.querySelectorAll('.cov[data-al]')) if (w.dataset.al === id) show(w, url); };
   // The song now playing has its own, larger cover once it is found.
@@ -70,7 +82,7 @@ export function createUI({ player, art, lists, mixes, audio, fetchFile, onRefres
   }
   function artistsScreen() {
     const s = screen('artists', true); s.sc.append(holdable(el('h1', 'big', 'Artists')));
-    s.list = new List(s.sc, lib.artists.map((a) => ({ a, L: a.letter, h: 58 })), ({ a }) => { const b = el('button', 'ar'); b.append(el('b', '', a.name), el('i', '', a.albums.length)); b.setAttribute('aria-label', `${a.name}, ${count(a.albums.length, 'album')}`); b.onclick = () => push(artistPage(a)); return b; });
+    s.list = new List(s.sc, lib.artists.map((a) => ({ a, L: a.letter, h: 58 })), ({ a }) => { const b = el('button', 'ar'); b.append(portrait(a), el('b', '', a.name), el('i', '', a.albums.length)); b.setAttribute('aria-label', `${a.name}, ${count(a.albums.length, 'album')}`); b.onclick = () => push(artistPage(a)); return b; });
     s.list.onpaint = label; s.sc.addEventListener('scroll', wake, { passive: true }); return s;
   }
   // Sorting thousands of songs waits until this screen is first opened.
@@ -98,7 +110,7 @@ export function createUI({ player, art, lists, mixes, audio, fetchFile, onRefres
   }
   function artistPage(a) {
     const s = screen('artist', true), all = a.albums.flatMap((x) => x.tracks), rows = [];
-    s.sc.append(el('h1', 'big', a.name), el('p', 'dim under', `${count(a.albums.length, 'album')}, ${count(all.length, 'song')}`), deeds(all));
+    s.sc.append(portrait(a), el('h1', 'big', a.name), el('p', 'dim under', `${count(a.albums.length, 'album')}, ${count(all.length, 'song')}`), deeds(all));
     for (const al of a.albums) { rows.push({ al, h: 112 }); for (const t of al.tracks) rows.push({ t, h: 57 }); }
     s.list = new List(s.sc, rows, (r) => { if (r.t) return row(r.t, all); const b = el('button', 'alrow'), c = el('span', 'cap'); c.append(el('b', '', r.al.title), el('i', '', count(r.al.tracks.length, 'song'))); b.append(pic(r.al), c); b.onclick = () => openAlbum(r.al); return b; });
     return s;
@@ -107,7 +119,7 @@ export function createUI({ player, art, lists, mixes, audio, fetchFile, onRefres
     const s = screen('search', true), hint = el('p', 'dim under'); hint.setAttribute('role', 'status'); s.sc.append(holdable(el('h1', 'big', 'Search')), hint); let songs = [];
     s.list = new List(s.sc, [], (r) => {
       if (r.k) return el('h2', 'kind', r.k); if (r.t) return row(r.t, songs, { cover: true });
-      const d = el('div', 'line'), b = el('button', 'tr hit'), m = el('span', 'tt'); if (r.al) { b.append(pic(r.al)); m.append(el('b', '', r.al.title), el('i', '', r.al.artist)); b.onclick = () => openAlbum(r.al); } else { b.append(pic(r.a.albums[0])); m.append(el('b', '', r.a.name), el('i', '', count(r.a.albums.length, 'album'))); b.onclick = () => push(artistPage(r.a)); }
+      const d = el('div', 'line'), b = el('button', 'tr hit'), m = el('span', 'tt'); if (r.al) { b.append(pic(r.al)); m.append(el('b', '', r.al.title), el('i', '', r.al.artist)); b.onclick = () => openAlbum(r.al); } else { b.append(portrait(r.a)); m.append(el('b', '', r.a.name), el('i', '', count(r.a.albums.length, 'album'))); b.onclick = () => push(artistPage(r.a)); }
       b.append(m); d.append(b); return d;
     });
     s.find = (v) => {

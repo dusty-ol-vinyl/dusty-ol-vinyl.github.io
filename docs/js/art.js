@@ -213,26 +213,39 @@ export class Art {
     const pic = this.#folder(al.tracks[0]), kept = await load('covers', al.id);
     if (kept && kept.pic === (pic?.id ?? '') && (kept.url || kept.n === al.tracks.length)) { this.#remember(al.id, kept.url); return kept.url; }
     if (!pic && !this.#samples(al).length) { this.#remember(al.id, null); return null; }
-    return new Promise((ok) => { this.line.push({ al, pic, wanted, ok }); this.#next(); });
+    return new Promise((ok) => { this.line.push({ id: al.id, pic, n: al.tracks.length, px: 480, rest: () => this.#within(al), wanted, ok }); this.#next(); });
+  }
+  // An artist's picture: "artist.jpg" in the artist's folder, or else the cover of one of the albums.
+  async artist(a, wanted) {
+    const id = `/artist/${a.dir}`, pic = this.folders.get(id);
+    let own = pic ? this.small.get(id) : null;
+    if (own === undefined) {
+      const kept = await load('covers', id);
+      if (kept && kept.pic === pic.id) { own = kept.url; this.#remember(id, own); }
+      else own = await new Promise((ok) => { this.line.push({ id, pic, n: 0, px: 320, rest: () => null, wanted, ok }); this.#next(); });
+    }
+    if (own !== null) return own;
+    for (const al of a.albums.slice(0, 4)) { const url = await this.browse(al, wanted); if (url !== null) return url; }
+    return null;
   }
   // Newest request first, and none for covers that have already scrolled away.
   async #next() {
     if (this.running >= 5 || !this.line.length) return;
-    const { al, pic, wanted, ok } = this.line.pop();
-    if (this.small.has(al.id)) ok(this.small.get(al.id)); else if (document.hidden || !wanted()) ok(undefined);
+    const { id, pic, n, px, rest, wanted, ok } = this.line.pop();
+    if (this.small.has(id)) ok(this.small.get(id)); else if (document.hidden || !wanted()) ok(undefined);
     else {
       this.running++;
       try {
-        const url = (pic && await this.#shown(() => thumbnail(pic.id, 'w640h480'))) || await this.#within(al);
+        const url = (pic && await this.#shown(() => thumbnail(pic.id, 'w640h480'), px)) || await rest();
         // Nothing is noted if the app was put away meanwhile: pictures can't be shrunk then.
-        if (document.hidden) ok(undefined); else { this.#remember(al.id, url); save('covers', al.id, { pic: pic?.id ?? '', url, n: al.tracks.length }); ok(url); }
+        if (document.hidden) ok(undefined); else { this.#remember(id, url); save('covers', id, { pic: pic?.id ?? '', url, n }); ok(url); }
       } catch { ok(undefined); } // the connection: asked again next time it is on screen
       this.running--;
     }
     this.#next();
   }
 
-  async #shown(f) { try { return await finish(await f(), 480, 1.5e5); } catch (e) { if (e instanceof NetworkError) throw e; return null; } }
+  async #shown(f, px = 480) { try { return await finish(await f(), px, 1.5e5); } catch (e) { if (e instanceof NetworkError) throw e; return null; } }
   async #within(al) {
     for (const t of this.#samples(al)) {
       const url = await this.#shown(async () => {

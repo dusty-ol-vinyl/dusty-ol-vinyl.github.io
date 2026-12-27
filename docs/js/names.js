@@ -50,8 +50,10 @@ const PICTURES = ['folder', 'cover', 'large_cover'];
 export function buildCovers(entries) {
   const best = new Map();
   for (const e of entries) {
-    const m = e['.tag'] === 'file' && /^(folder|cover|large_cover)\.(jpe?g|png)$/i.exec(e.name); if (!m) continue;
+    const m = e['.tag'] === 'file' && /^(folder|cover|large_cover|artist)\.(jpe?g|png)$/i.exec(e.name); if (!m) continue;
     const dir = e.path_lower.split('/').slice(1, -1).join('/'), rank = PICTURES.indexOf(m[1].toLowerCase());
+    // "artist.jpg" directly in an artist's folder is a picture of the artist, not a cover.
+    if (rank < 0) { if (dir && !dir.includes('/')) best.set(`/artist/${dir}`, { id: e.id, size: e.size, rank: 0 }); continue; }
     if (!best.has(dir) || rank < best.get(dir).rank) best.set(dir, { id: e.id, size: e.size, rank });
   }
   return best;

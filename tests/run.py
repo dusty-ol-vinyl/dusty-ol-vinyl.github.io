@@ -286,6 +286,22 @@ def covers(b):
     t.ready(); p.wait_for_timeout(500); assert p.locator('.albums .al .stand').count() == 1; p.evaluate('back()'); t.until("document.querySelector('.albums .al img')")
 
 
+def faces(b):
+    """Artists show their own picture, or else one of their covers, or else a letter; an artist's picture is never used as a cover."""
+    t = T(b, [('A/artist.jpg', 'red.jpg'), ('A/One/01 One.mp3', 'plong.mp3'), ('B/Two/01 One.mp3', 'long.mp3'), ('B/Two b/01 One.mp3', 'plong.mp3'), ('B/Two b/artist.jpg', 'blue.jpg'),
+              ('The C/Three/01 One.mp3', 'long.mp3')]).ready(); p = t.page
+    color = """async (sel) => { const out = []; for (const a of document.querySelectorAll(sel)) { const i = a.querySelector('img'); let c = a.querySelector('.ini')?.textContent ?? 'made'; if (i) { await i.decode(); const x = document.createElement('canvas'); x.width = x.height = 1; const g = x.getContext('2d'); g.drawImage(i, 0, 0, 1, 1); const [r, q] = g.getImageData(0, 0, 1, 1).data; c = `${r > 128 ? 'red' : q > 128 ? 'lime' : 'blue'} ${i.naturalWidth}`; } out.push(c); } return out; }"""
+    def want(sel, w):
+        end = time.time() + 15
+        while (got := p.evaluate(color, sel)) != w: assert time.time() < end, f'{sel}: {got}\n{t.log()}'; p.wait_for_timeout(100)
+    p.click('[data-t=artists]'); want('.artists .ar', ['red 320', 'lime 480', 'C'])
+    p.click('[data-t=albums]'); want('.albums .al', ['lime 480', 'made', 'lime 480', 'made'])
+    p.click('[data-t=artists]'); p.locator('.artists .ar').first.click(); want('.artist .sc > .face', ['red 320'])
+    p.click('[data-t=search]'); p.fill('#q', 'the c'); want('.search .hit', ['C', 'made'])
+    p.wait_for_timeout(300); n = len(t.fake.reads); p.reload(); t.until("document.querySelector('.albums .al img')"); p.click('[data-t=artists]'); want('.artists .ar', ['red 320', 'lime 480', 'C']); assert len(t.fake.reads) == n, 'looked again'
+    assert not t.errors, t.errors
+
+
 def songs(b):
     t = T(b, [('The B/One/01 The Apple.mp3', 'a.mp3'), ('C/Two/01 (Zebra).mp3', 'a.mp3'), ('C/Two/02 Élan.mp3', 'a.mp3'), ('D/Three/01 99 Reds.mp3', 'a.mp3'), ('D/Three/02 banana.mp3', 'a.mp3')]).ready(); p = t.page
     p.click('[data-t=songs]'); assert p.locator('.songs .tt b').all_inner_texts() == ['99 Reds', 'The Apple', 'banana', 'Élan', '(Zebra)']; assert 'The B · One' in t.text('.songs') and t.text('#jump') == '#'
