@@ -72,6 +72,6 @@ export const readRange = async (id, at, len) => new Uint8Array(await (await cont
 export const readWhole = (id) => content('files/download', { path: id });
 // A whole song, to keep on the device: large files on a slow connection need longer.
 export const readSong = (id) => content('files/download', { path: id }, null, 900e3);
-export const thumbnail = (id, size = 'w640h640') => content('files/get_thumbnail_v2', { resource: { '.tag': 'path', path: id }, format: 'jpeg', size, mode: 'strict' });
+export const thumbnail = (id, size = 'w960h640') => content('files/get_thumbnail_v2', { resource: { '.tag': 'path', path: id }, format: 'jpeg', size, mode: 'strict' });
 
 export const temporaryLink = async (id) => (await rpc('files/get_temporary_link', { path: id })).link;
